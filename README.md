@@ -2,6 +2,8 @@
 
 A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](https://www.gpui.rs/) and `alacritty_terminal`, built for multi-window workflows, coding agents, and inline media.
 
+**[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download Latest Release (`Delphin-macos-arm64.zip`)](https://github.com/nvmdav1d/Delphin/releases)**
+
 ## Why Delphin? (Comparison vs. iTerm2 & macOS Terminal.app)
 
 | Category | **Delphin** | **iTerm2** | **macOS Terminal.app** |
@@ -56,7 +58,7 @@ footprint "$PID" | head -n 16
 ## Performance & Architecture Highlights
 
 - **7.9 MB native binary**: Compiled Rust with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
-- **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on PTY `Wakeup` events or user input. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
+- **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on coalesced PTY `Wakeup` events or user input, with a per-row `ShapedLine` cache to avoid redraw storms. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
 - **Fast text shaping**: Invisible trailing spaces on terminal rows are trimmed (with `TextRun` bounds adjusted) before CoreText `shape_line`, and `PrepaintScratch` reuses row buffers across frames to avoid per-frame reallocations.
 - **Zero-overhead hot paths**: `HOME`/`USER` lookups and normalized keybind strings are cached in `OnceLock` (no per-frame env syscalls or leaks on config hot-reload), and custom shell widgets track in-flight jobs so slow commands never pile up threads.
 - **Instant hook CLI (`delphin-notify`)**: A 523 KB synchronous Rust binary with no async runtime, keeping coding-agent hook latency near zero and acting as a no-op outside Delphin.
@@ -68,9 +70,11 @@ footprint "$PID" | head -n 16
 - **Multi-Window & Tab Tear-Off**: Drag tabs to reorder or tear them out into a brand-new window with live PTYs and split trees intact (`⌘N`, `⌘⇧N`, Merge All Windows).
 - **Split Panes & Quick Terminal**: Nested vertical/horizontal splits with 1:1 divider dragging, double-click reset, keyboard resize (`⌃⌘Arrows`), pane zoom (`⌘⇧↩`), and an always-on-top slide-down Quick Terminal (`⌥D`) with drag-to-resize.
 - **Coding Agent Integration**:
-  - Automatic foreground process-group detection + hook integration (`delphin-notify`) for **Antigravity (`agy`)**, **Claude Code**, **Codex**, **Gemini CLI**, and **OpenCode**.
-  - Live **5-hour subscription limit remaining** & reset countdown in the statusbar and sidebar (via `agy usage --json`), plus live context-window fill, token burn, and session resume.
+  - Automatic foreground process-group + child-process detection and hook/plugin integration (`delphin-notify`) for **Antigravity (`agy`)**, **Claude Code**, **OpenCode** (v2 plugin), **Codex**, and **Gemini CLI**.
+  - Full usage, session cost, context-window fill, and session resume parity across **`agy`**, **Claude Code**, and **OpenCode**, plus live **5-hour subscription limit remaining** & reset countdown in the statusbar and sidebar.
   - Native macOS notifications with click-to-focus across windows, Dock badge counts, live tool-name badges, and `⌘⇧J` Jump to Next Waiting Agent.
+- **macOS Finder Integration**: Right-click any folder or file in Finder → **Services → Open in Delphin** or **New Delphin Window Here**, **Open With → Delphin**, or drop a folder onto the Dock icon.
+- **Live Sparklines & Custom Widgets**: Built-in CPU & Memory sparklines, Git status, Clock, and custom shell `[[widget]]` panels with a cleaner sidebar overview and detail inspector.
 - **Inline Images & Animated GIFs**:
   - Supports **iTerm2 `OSC 1337;File=inline=1`** and **Kitty Graphics Protocol (`APC G`)** with chunking, zlib decompression, and 0%-idle-CPU animated GIF playback.
   - Embed images/GIFs via `delphin-notify --img <path>`, `⌘⇧I`, or **Option+Drop** (normal drag-and-drop shell-escapes file paths).
@@ -116,6 +120,8 @@ open target/release/Delphin.app
 | Detach Tab to New Window | `⌘⇧N` |
 | Split Vertically / Horizontally | `⌘D` / `⌘⇧D` |
 | Resize Split Pane | `⌃⌘←/→/↑/↓` |
+| Switch Tabs 1–9 (Last Tab: 9) | `⌘1`–`⌘9` |
+| Next / Previous Tab | `⌥Tab` / `⌥⇧Tab` |
 | Embed Image / GIF | `⌘⇧I` |
 | Find / Clear Scrollback | `⌘F` / `⌘K` |
 | Settings | `⌘,` |
