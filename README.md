@@ -2,7 +2,7 @@
 
 A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](https://www.gpui.rs/) and `alacritty_terminal`, built for multi-window workflows, coding agents, and inline media.
 
-**[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download Latest Release (`Delphin-macos-arm64.zip`)](https://github.com/nvmdav1d/Delphin/releases)**
+**[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download Latest Release (`Delphin-macos-arm64.dmg`)](https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg)**
 
 ## Why Delphin? (Comparison vs. iTerm2 & macOS Terminal.app)
 
