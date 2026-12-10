@@ -27,10 +27,11 @@ if command -v xattr >/dev/null 2>&1; then
 fi
 
 if command -v codesign >/dev/null 2>&1; then
+    codesign --force --sign - "$APP/Contents/MacOS/delphin-notify"
     if [ -d "$APPEX" ]; then
         codesign --force --sign - --entitlements bundle/FinderSync/FinderSync.entitlements "$APPEX"
     fi
-    codesign --force --deep --sign - "$APP"
+    codesign --force --sign - "$APP"
 fi
 
 # Register with macOS Launch Services, PlugInKit, and pbs so Finder integration activates immediately.
