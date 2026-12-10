@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use delphin_agents::{
-    AgentSession, AgentState, AgyQuotaSnapshot, detect_installed_targets, format_tokens,
-    is_agent_installed,
+    AgentSession, AgentState, AgyQuotaSnapshot, format_tokens, is_agent_installed,
 };
 use delphin_config::{
     AppearanceMode, BadgeMode, BarPosition, Config, ConfigWatcher, CursorStyle, HooksConsent,
@@ -253,7 +252,7 @@ impl Element for BackgroundImageElement {
 }
 
 pub struct Workspace {
-    config: Config,
+    pub(crate) config: Config,
     config_error: Option<String>,
     toast: Option<String>,
     toast_gen: u64,
@@ -268,7 +267,7 @@ pub struct Workspace {
     sidebar_expected_width: Option<f32>,
     focused_widget: Option<String>,
     sidebar_agent_tab: Option<AgentKind>,
-    overlay: Option<OverlayMode>,
+    pub overlay: Option<OverlayMode>,
     recording_keybind: Option<String>,
     widget_draft: Option<WidgetDraft>,
     pane_processes: HashMap<String, String>,
@@ -288,7 +287,7 @@ pub struct Workspace {
     retired_bg_images: Vec<Arc<RenderImage>>,
     bg_anim_active: bool,
     last_bg_appearance: Option<WindowBackgroundAppearance>,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     _watcher: Option<ConfigWatcher>,
 }
 
@@ -362,15 +361,14 @@ impl Workspace {
         })
         .detach();
 
-        // Check first-launch hook consent dialog (only on fresh primary launch).
-        let initial_overlay = if allow_restore && config.agents.hooks_consent == HooksConsent::Ask {
-            let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
-            let targets = detect_installed_targets(&home);
-            if !targets.is_empty() {
-                Some(OverlayMode::HookConsent { targets })
-            } else {
-                None
-            }
+        // Check first-launch Initial Setup Wizard (only on fresh primary launch when not yet completed).
+        let initial_overlay = if allow_restore
+            && !config.setup_completed
+            && config.agents.hooks_consent == HooksConsent::Ask
+        {
+            Some(OverlayMode::Onboarding(
+                crate::onboarding::build_initial_onboarding_state(),
+            ))
         } else {
             None
         };
@@ -958,7 +956,7 @@ impl Workspace {
         self.paste_history.truncate(50);
     }
 
-    fn reload_config(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload_config(&mut self, cx: &mut Context<Self>) {
         let prev_hotkey = self.config.quick_terminal.hotkey.clone();
         let (cfg, err) = load_config(&default_config_path());
         if cfg.quick_terminal.hotkey != prev_hotkey {
@@ -1495,7 +1493,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn show_toast(&mut self, msg: String, cx: &mut Context<Self>) {
+    pub(crate) fn show_toast(&mut self, msg: String, cx: &mut Context<Self>) {
         self.toast = Some(msg);
         self.toast_gen = self.toast_gen.wrapping_add(1);
         let toast_id = self.toast_gen;
@@ -1609,16 +1607,6 @@ impl Workspace {
                 self.show_toast(format!("Hook removal failed: {e}"), cx);
             }
         }
-        cx.notify();
-    }
-
-    fn decline_hooks(&mut self, cx: &mut Context<Self>) {
-        let _ = update_config_file(
-            &default_config_path(),
-            &["agents", "hooks_consent"],
-            "declined".into(),
-        );
-        self.overlay = None;
         cx.notify();
     }
 
@@ -2479,6 +2467,7 @@ impl Workspace {
             PaletteCommand::JumpNextWaitingAgent => self.jump_next_waiting_agent(cx),
             PaletteCommand::InstallHooks => self.run_install_hooks(cx),
             PaletteCommand::RemoveHooks => self.run_remove_hooks(cx),
+            PaletteCommand::RunSetupWizard => self.open_setup_wizard(window, cx),
             PaletteCommand::LaunchAgent(kind) => {
                 let bin = match kind {
                     AgentKind::Agy => "agy",
@@ -2662,6 +2651,11 @@ impl Workspace {
             return;
         }
         if key == "escape" {
+            if matches!(self.overlay, Some(OverlayMode::Onboarding(_))) {
+                self.skip_onboarding(cx);
+                cx.stop_propagation();
+                return;
+            }
             self.overlay = None;
             self.focus_active_pane(window, cx);
             cx.stop_propagation();
@@ -3021,7 +3015,7 @@ impl Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }
-            OverlayMode::Settings(_) | OverlayMode::HookConsent { .. } => {}
+            OverlayMode::Settings(_) | OverlayMode::Onboarding(_) => {}
         }
     }
 
@@ -6039,77 +6033,15 @@ impl Workspace {
                     cx,
                 ))
                 .into_any_element(),
-            OverlayMode::HookConsent { targets } => {
-                let mut files = div().flex().flex_col().gap_1().my_2();
-                for t in targets {
-                    files = files.child(
-                        div()
-                            .text_xs()
-                            .text_color(fg.opacity(0.8))
-                            .child(format!("• {} — {}", t.agent.display_name(), t.config_path.display())),
-                    );
-                }
-                div()
-                    .w(max_w(480.0))
-                    .bg(bg.opacity(0.98))
-                    .border_1()
-                    .border_color(border)
-                    .rounded_lg()
-                    .shadow_lg()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .text_color(fg)
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Install Delphin Agent Hooks?"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(fg.opacity(0.75))
-                            .child("Delphin found installed coding agents. Installing hooks gives exact Working / Needs Input / Done status and notifications. Existing files are backed up as *.delphin-bak first."),
-                    )
-                    .child(files)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap_2()
-                            .mt_2()
-                            .child(
-                                div()
-                                    .id("consent-decline")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(fg.opacity(0.08))
-                                    .text_xs()
-                                    .child("Not Now")
-                                    .on_click(cx.listener(|ws, _, _, cx| ws.decline_hooks(cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("consent-accept")
-                                    .px_3()
-                                    .py_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(accent.opacity(0.35))
-                                    .border_1()
-                                    .border_color(accent)
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child("Install Hooks")
-                                    .on_click(cx.listener(|ws, _, _, cx| ws.run_install_hooks(cx))),
-                            ),
-                    )
-                    .into_any_element()
-            }
+            OverlayMode::Onboarding(st) => crate::onboarding::render_onboarding_modal(
+                st,
+                &self.config,
+                self.effective_dark_mode(),
+                bg,
+                fg,
+                accent,
+                cx,
+            ),
         };
 
         Some(

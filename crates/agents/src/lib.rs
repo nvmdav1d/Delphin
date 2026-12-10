@@ -13,8 +13,9 @@ pub use agy_usage::{
 pub use detect::{classify_process, detect_foreground_agent, foreground_process_name};
 pub use hook_parse::{ParsedHook, parse_hook_payload};
 pub use install::{
-    AgentInstallStatus, HookTarget, detect_installed_targets, inspect_agent_statuses, install_all,
-    install_target, is_agent_installed, remove_all, remove_target,
+    AgentInstallStatus, HookTarget, all_known_targets, detect_installed_targets,
+    inspect_agent_statuses, install_all, install_selected, install_target, is_agent_installed,
+    remove_all, remove_target,
 };
 pub use registry::{AgentAlert, AgentRegistry};
 pub use state::{AgentSession, AgentState};

@@ -140,6 +140,29 @@ pub fn install_all(home: &Path) -> Result<Vec<PathBuf>> {
     Ok(edited)
 }
 
+/// Install hooks only for the user-selected coding agent harnesses (even if not yet in PATH).
+pub fn install_selected(home: &Path, selected: &[AgentKind]) -> Result<Vec<PathBuf>> {
+    let mut edited = Vec::new();
+    for target in all_known_targets(home) {
+        if selected.contains(&target.agent) {
+            install_target(&target)?;
+            edited.push(target.config_path);
+        }
+    }
+    Ok(edited)
+}
+
+/// Return config paths for every supported coding agent harness.
+pub fn all_known_targets(home: &Path) -> Vec<HookTarget> {
+    inspect_agent_statuses(home)
+        .into_iter()
+        .map(|s| HookTarget {
+            agent: s.agent,
+            config_path: s.config_path,
+        })
+        .collect()
+}
+
 /// Remove Delphin-tagged hook entries from all agent config files.
 pub fn remove_all(home: &Path) -> Result<Vec<PathBuf>> {
     let mut edited = Vec::new();

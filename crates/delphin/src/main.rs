@@ -1,5 +1,6 @@
 mod actions;
 mod app_state;
+mod onboarding;
 mod palette;
 mod pane_tree;
 mod quick_terminal;

@@ -1,6 +1,5 @@
-//! Overlay modals: Command Palette (Cmd+Shift+P), Agent Launcher (Cmd+Shift+A), and Hook Consent.
+//! Overlay modals: Command Palette (Cmd+Shift+P), Agent Launcher (Cmd+Shift+A), and Setup Wizard.
 
-use delphin_agents::HookTarget;
 use delphin_config::{WidgetConfig, WidgetDisplayMode, WidgetLocation};
 use delphin_ipc::AgentKind;
 
@@ -124,6 +123,7 @@ pub enum PaletteCommand {
     JumpNextWaitingAgent,
     InstallHooks,
     RemoveHooks,
+    RunSetupWizard,
     LaunchAgent(AgentKind),
     LaunchAgentContinue(AgentKind),
 }
@@ -172,6 +172,7 @@ pub const COMMAND_ITEMS: &[PaletteItem] = &[
     PaletteItem { title: "Reset Font Zoom", action_id: Some("zoom_reset"), fallback_shortcut: "⌘0", command: PaletteCommand::ZoomReset },
     PaletteItem { title: "Install Agent Hooks", action_id: None, fallback_shortcut: "", command: PaletteCommand::InstallHooks },
     PaletteItem { title: "Remove Agent Hooks", action_id: None, fallback_shortcut: "", command: PaletteCommand::RemoveHooks },
+    PaletteItem { title: "Run Initial Setup Wizard…", action_id: None, fallback_shortcut: "", command: PaletteCommand::RunSetupWizard },
     PaletteItem { title: "Launch Claude Code", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Claude) },
     PaletteItem { title: "Launch Codex", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Codex) },
     PaletteItem { title: "Launch OpenCode", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Opencode) },
@@ -211,6 +212,60 @@ pub enum SettingsTab {
     Shortcuts,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnboardingStep {
+    #[default]
+    Permissions,
+    Theme,
+    Font,
+    Harnesses,
+}
+
+impl OnboardingStep {
+    pub const ALL: [OnboardingStep; 4] = [
+        Self::Permissions,
+        Self::Theme,
+        Self::Font,
+        Self::Harnesses,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Permissions => "Permissions",
+            Self::Theme => "Theme",
+            Self::Font => "Font",
+            Self::Harnesses => "Harnesses",
+        }
+    }
+
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Permissions => Some(Self::Theme),
+            Self::Theme => Some(Self::Font),
+            Self::Font => Some(Self::Harnesses),
+            Self::Harnesses => None,
+        }
+    }
+
+    pub fn prev(self) -> Option<Self> {
+        match self {
+            Self::Permissions => None,
+            Self::Theme => Some(Self::Permissions),
+            Self::Font => Some(Self::Theme),
+            Self::Harnesses => Some(Self::Font),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OnboardingState {
+    pub step: OnboardingStep,
+    pub selected_harnesses: Vec<AgentKind>,
+    pub detected_harnesses: Vec<AgentKind>,
+    pub finder_registered: bool,
+    pub notifications_prompted: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum OverlayMode {
     CommandPalette { query: String, selected: usize },
@@ -225,7 +280,7 @@ pub enum OverlayMode {
     RenameTab { input: String },
     EmbedImage { input: String },
     Settings(SettingsTab),
-    HookConsent { targets: Vec<HookTarget> },
+    Onboarding(OnboardingState),
 }
 
 /// Simple case-insensitive fuzzy/subsequence match for command palette filtering.

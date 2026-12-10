@@ -79,6 +79,21 @@ pub fn init_notifications() -> smol::channel::Receiver<String> {
     rx
 }
 
+/// Prompt macOS for notification authorization on demand (from Setup Wizard / Settings).
+pub fn request_notification_permission() {
+    if !is_bundled_app() {
+        return;
+    }
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    let opts = UNAuthorizationOptions::Alert
+        | UNAuthorizationOptions::Sound
+        | UNAuthorizationOptions::Badge;
+    let block = block2::RcBlock::new(
+        |_granted: objc2::runtime::Bool, _err: *mut objc2_foundation::NSError| {},
+    );
+    center.requestAuthorizationWithOptions_completionHandler(opts, &block);
+}
+
 /// Post a macOS notification for an agent event or long-running command.
 pub fn send_notification(id: &str, title: &str, body: &str) {
     if !is_bundled_app() {

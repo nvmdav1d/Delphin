@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    pub setup_completed: bool,
     pub shell: String,
     pub theme: String,
     pub theme_light: String,
@@ -37,6 +38,7 @@ impl Default for Config {
             std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
         };
         Self {
+            setup_completed: false,
             shell,
             theme: "catppuccin-mocha".to_string(),
             theme_light: "catppuccin-latte".to_string(),
