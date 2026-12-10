@@ -20,6 +20,7 @@ if [ -x "$LSREG" ]; then
     "$LSREG" -f "$APP" >/dev/null 2>&1 || true
 fi
 if [ -x "/System/Library/CoreServices/pbs" ]; then
+    /System/Library/CoreServices/pbs -flush >/dev/null 2>&1 || true
     /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
 fi
 

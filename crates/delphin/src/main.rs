@@ -138,6 +138,9 @@ fn main() {
             .detach();
         }
 
+        // Consume any folder passed at cold launch (e.g. Finder Open With / Quick Action) before the listener loop.
+        let initial_cwd = open_dir_rx.try_recv().ok().map(PathBuf::from);
+
         // App-level Dock folder drop / "Open With -> Delphin" listener.
         cx.spawn(async move |cx| {
             while let Ok(dir) = open_dir_rx.recv().await {
@@ -188,7 +191,7 @@ fn main() {
         })
         .detach();
 
-        open_workspace_window(None, None, None, true, cx);
+        open_workspace_window(None, initial_cwd, None, true, cx);
     });
 }
 

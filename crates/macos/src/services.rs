@@ -55,9 +55,15 @@ unsafe fn extract_pasteboard_dir(pboard: &NSPasteboard) -> Option<PathBuf> {
         }
     }
 
-    // 3. Plain path string fallback.
+    // 3. Plain path or file:// string fallback.
     if let Some(text) = pboard.stringForType(unsafe { NSPasteboardTypeString }) {
         let s = text.to_string();
+        if let Some(url_path) = s.strip_prefix("file://")
+            && let Some(url) = NSURL::URLWithString(&NSString::from_str(&format!("file://{url_path}")))
+            && let Some(path) = url.path()
+        {
+            return normalize_finder_dir(&path.to_string());
+        }
         if s.starts_with('/') {
             return normalize_finder_dir(&s);
         }

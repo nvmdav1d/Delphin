@@ -56,16 +56,21 @@
             <string>Delphin</string>
             <key>NSSendTypes</key>
             <array>
-                <string>public.file-url</string>
                 <string>NSFilenamesPboardType</string>
+                <string>public.file-url</string>
+                <string>public.plain-text</string>
             </array>
             <key>NSSendFileTypes</key>
             <array>
+                <string>public.directory</string>
                 <string>public.folder</string>
                 <string>public.item</string>
             </array>
             <key>NSRequiredContext</key>
-            <dict/>
+            <dict>
+                <key>NSTextContent</key>
+                <string>FilePath</string>
+            </dict>
         </dict>
         <dict>
             <key>NSMenuItem</key>
@@ -79,16 +84,21 @@
             <string>Delphin</string>
             <key>NSSendTypes</key>
             <array>
-                <string>public.file-url</string>
                 <string>NSFilenamesPboardType</string>
+                <string>public.file-url</string>
+                <string>public.plain-text</string>
             </array>
             <key>NSSendFileTypes</key>
             <array>
+                <string>public.directory</string>
                 <string>public.folder</string>
                 <string>public.item</string>
             </array>
             <key>NSRequiredContext</key>
-            <dict/>
+            <dict>
+                <key>NSTextContent</key>
+                <string>FilePath</string>
+            </dict>
         </dict>
     </array>
 </dict>
