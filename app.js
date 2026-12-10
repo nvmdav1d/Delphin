@@ -29,8 +29,8 @@ const state = {
         `<span class="dp-c-muted">❯</span> agy --resume 22e25ada`,
         `<span class="dp-c-blue">⠋</span> Antigravity attached · context <span class="dp-c-green">31%</span> · 5h quota <span class="dp-c-green">84% left</span>`,
         `<span class="dp-c-muted">⚙ edit_file</span> crates/delphin/src/workspace.rs`,
-        `<span class="dp-c-green">✓</span> cargo test --workspace: <span class="dp-c-green">29 passed, 0 failed</span>`,
-        `<span class="dp-c-muted">Tip: type </span><span class="dp-c-teal">help</span><span class="dp-c-muted">, </span><span class="dp-c-teal">footprint</span><span class="dp-c-muted">, </span><span class="dp-c-teal">theme</span><span class="dp-c-muted">, or press </span><span class="dp-c-blue">⌘P</span>`,
+        `<span class="dp-c-green">✓</span> cargo test --workspace: <span class="dp-c-green">37 passed, 0 failed</span>`,
+        `<span class="dp-c-muted">Tip: type </span><span class="dp-c-teal">help</span><span class="dp-c-muted">, </span><span class="dp-c-teal">footprint</span><span class="dp-c-muted">, </span><span class="dp-c-teal">theme</span><span class="dp-c-muted">, or press </span><span class="dp-c-blue">⌘⇧P</span>`,
       ],
     },
     {
@@ -428,7 +428,7 @@ const PALETTE_COMMANDS = [
   { label: "Toggle Agent & Widget Sidebar", shortcut: "⌘⇧S", run: () => { state.sidebarOpen = !state.sidebarOpen; renderSidebar(); } },
   { label: "Jump to Next Waiting Agent", shortcut: "⌘⇧J", run: () => { if (state.tabs.some((t) => t.id === "tab-claude")) { state.activeTabId = "tab-claude"; renderDelphin(); } } },
   { label: "Cycle Bundled Theme", shortcut: "⚙", run: () => cycleTheme() },
-  { label: "Inspect 5h Quota & Context", shortcut: "✦", run: () => { state.sidebarOpen = true; state.sidebarView = "agy_details"; renderSidebar(); } },
+  { label: "Inspect 5h Quota & Context", shortcut: "◎", run: () => { state.sidebarOpen = true; state.sidebarView = "agy_details"; renderSidebar(); } },
 ];
 
 function renderPaletteList(query = "") {
