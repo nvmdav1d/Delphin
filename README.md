@@ -2,13 +2,43 @@
 
 A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](https://www.gpui.rs/) and `alacritty_terminal`, built for multi-window workflows, coding agents, and inline media.
 
+## Why Delphin? (Comparison vs. iTerm2 & macOS Terminal.app)
+
+| Category | **Delphin** | **iTerm2** | **macOS Terminal.app** |
+| --- | --- | --- | --- |
+| **Rendering Engine** | Metal GPU via Rust + GPUI (`alacritty_terminal`) | Metal (optional) / Objective-C AppKit | CoreGraphics (CPU) |
+| **App Bundle Size** | **7.8 MB** (`delphin` 7.3 MB + `delphin-notify` 523 KB) | ~45–55 MB | Built-in (~5 MB) |
+| **Idle CPU Usage** | **~0%** (damage-driven wakeups; GIF ticker sleeps when idle) | Low (timer/poll overhead with badges & statusbar) | ~0% |
+| **Text Shaping Optimization** | Batched `ShapedLine` runs + trailing-space trim + reused scratch buffers | Glyph atlas caching | Standard CoreText per line |
+| **Ligatures & Font Zoom** | Native ligatures + live per-window zoom (`⌘=`/`⌘-`/`⌘0`) | Yes | No ligatures |
+| **Multi-Window & Tab Tear-Off** | Drag tabs to reorder or tear off into a new window (live PTYs preserved) | Yes | Yes |
+| **Split Panes** | Nested vertical/horizontal, 1:1 divider drag, double-click reset, keyboard resize (`⌃⌘Arrows`), maximize (`⌘⇧↩`) | Yes | Basic horizontal split only |
+| **Slide-Down Quick Terminal** | Built-in (`⌥D`, Carbon hotkey — no Accessibility permission required) + drag-to-resize | Hotkey Window (setup required) | No |
+| **Inline Images & Animated GIFs** | **Both** iTerm2 `OSC 1337` **and** Kitty Graphics Protocol (`APC G`, chunked + zlib), animated GIFs, Option+Drop embed, `delphin-notify --img` | iTerm2 `OSC 1337` only | No |
+| **Animated GIF / Image Wallpaper** | Built-in (with configurable opacity) | Static image only | Static image only |
+| **Coding Agent Integration** | Native detection + hooks for **Antigravity (`agy`)**, **Claude Code**, **Codex**, **Gemini CLI**, **OpenCode**; live tool badges, Dock badge, Jump to Waiting (`⌘⇧J`) | No | No |
+| **5h Subscription Quota & Context** | Live **5-hour limit remaining**, reset countdown, weekly quota, context-window bar, and session resume | No | No |
+| **Statusbar & Sidebar Widgets** | Built-in CPU, Memory (with process breakdown), Git, Clock, `agy` Usage + custom shell `[[widget]]`s | Status bar components (Python API for custom) | No |
+| **Instant Replay & Paste History** | Built-in (`⌘⌥R`, `⌘⇧H`) + Command Snippets (`⌘⇧K`) + Copy Last Output (`⌘⌥C`) | Instant Replay & Paste History | No |
+| **Configuration** | Human-editable `~/.config/delphin/config.toml` (hot-reloaded) **and** in-app Settings UI (`⌘,`) with comment-preserving `toml_edit` | Binary plist + Preferences UI | Binary plist + Preferences UI |
+| **Open Source / Stack** | Rust (memory-safe, zero Electron/WebView) | Objective-C | Closed source |
+
+## Performance & Architecture Highlights
+
+- **7.8 MB native binary**: Compiled Rust with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
+- **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on PTY `Wakeup` events or user input. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
+- **Fast text shaping**: Invisible trailing spaces on terminal rows are trimmed (with `TextRun` bounds adjusted) before CoreText `shape_line`, and `PrepaintScratch` reuses row buffers across frames to avoid per-frame reallocations.
+- **Zero-overhead hot paths**: `HOME`/`USER` lookups and normalized keybind strings are cached in `OnceLock` (no per-frame env syscalls or leaks on config hot-reload), and custom shell widgets track in-flight jobs so slow commands never pile up threads.
+- **Instant hook CLI (`delphin-notify`)**: A 523 KB synchronous Rust binary with no async runtime, keeping coding-agent hook latency near zero and acting as a no-op outside Delphin.
+- **Incremental transcript tracking**: `agy` usage parsing seeks from the last byte offset of `transcript.jsonl` rather than re-reading full logs, while live 5-hour quota checks run off the UI thread.
+
 ## Features
 
-- **GPU-Accelerated Rendering**: Metal-backed GPUI `TerminalElement` with damage-driven rendering, trailing-space shaping trim, ligatures, cursor styles (`beam`, `block`, `underline`), and `Cmd+Hover` URL & file link detection.
+- **GPU-Accelerated Terminal**: Metal-backed GPUI `TerminalElement`, ligatures, cursor styles (`beam`, `block`, `underline`), snappy 4px text selection, and `Cmd+Hover` URL & file link detection.
 - **Multi-Window & Tab Tear-Off**: Drag tabs to reorder or tear them out into a brand-new window with live PTYs and split trees intact (`⌘N`, `⌘⇧N`, Merge All Windows).
 - **Split Panes & Quick Terminal**: Nested vertical/horizontal splits with 1:1 divider dragging, double-click reset, keyboard resize (`⌃⌘Arrows`), pane zoom (`⌘⇧↩`), and an always-on-top slide-down Quick Terminal (`⌥D`) with drag-to-resize.
 - **Coding Agent Integration**:
-  - Automatic process-group detection + hook integration (`delphin-notify`) for **Antigravity (`agy`)**, **Claude Code**, **Codex**, **Gemini CLI**, and **OpenCode**.
+  - Automatic foreground process-group detection + hook integration (`delphin-notify`) for **Antigravity (`agy`)**, **Claude Code**, **Codex**, **Gemini CLI**, and **OpenCode**.
   - Live **5-hour subscription limit remaining** & reset countdown in the statusbar and sidebar (via `agy usage --json`), plus live context-window fill, token burn, and session resume.
   - Native macOS notifications with click-to-focus across windows, Dock badge counts, live tool-name badges, and `⌘⇧J` Jump to Next Waiting Agent.
 - **Inline Images & Animated GIFs**:
