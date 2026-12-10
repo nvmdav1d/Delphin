@@ -426,37 +426,58 @@ function send(event: string, payload: Record<string, unknown>) {{
   }} catch {{}}
 }}
 
-export const DelphinPlugin = async ({{ directory, worktree }}: {{ directory?: string; worktree?: string }}) => {{
-  const baseCwd = directory || worktree;
-  return {{
-    event: async ({{ event }}: {{ event: {{ type: string; properties?: Record<string, unknown> }} }}) => {{
-      const props = (event.properties ?? {{}}) as Record<string, unknown>;
-      switch (event.type) {{
-        case "session.created":
-        case "session.idle":
-        case "session.error":
-        case "permission.asked":
-        case "permission.updated":
-        case "permission.replied":
-        case "message.updated":
-          send(event.type, {{ ...props, directory: props.directory ?? baseCwd }});
-          break;
-        case "session.status": {{
-          const statusType = (props.status as {{ type?: string }} | undefined)?.type;
-          const mapped = statusType === "idle" ? "session.idle" : "message.updated";
-          send(mapped, {{ ...props, directory: props.directory ?? baseCwd }});
-          break;
-        }}
+export default {{
+  id: "delphin-notify",
+  async setup(ctx: any) {{
+    const baseCwd = process.cwd();
+    const subs: Array<{{ dispose?: () => void }} | void> = [];
+
+    if (ctx?.event?.subscribe) {{
+      subs.push(
+        await ctx.event.subscribe((ev: any) => {{
+          const type = ev?.type;
+          const props = (ev?.properties ?? {{}}) as Record<string, unknown>;
+          switch (type) {{
+            case "session.created":
+            case "session.idle":
+            case "session.error":
+            case "permission.asked":
+            case "permission.updated":
+            case "permission.replied":
+            case "message.updated":
+              send(type, {{ ...props, directory: props.directory ?? baseCwd }});
+              break;
+            case "session.status": {{
+              const statusType = (props.status as {{ type?: string }} | undefined)?.type;
+              const mapped = statusType === "idle" ? "session.idle" : "message.updated";
+              send(mapped, {{ ...props, directory: props.directory ?? baseCwd }});
+              break;
+            }}
+          }}
+        }}),
+      );
+    }}
+
+    if (ctx?.tool?.hook) {{
+      subs.push(
+        await ctx.tool.hook("execute.before", (input: any) => {{
+          send("working", {{
+            tool_name: input?.tool,
+            session_id: input?.sessionID,
+            directory: baseCwd,
+          }});
+        }}),
+      );
+    }}
+
+    return () => {{
+      for (const s of subs) {{
+        try {{
+          s?.dispose?.();
+        }} catch {{}}
       }}
-    }},
-    "tool.execute.before": async (input: {{ tool?: string; sessionID?: string }}) => {{
-      send("working", {{
-        tool_name: input?.tool,
-        session_id: input?.sessionID,
-        directory: baseCwd,
-      }});
-    }},
-  }};
+    }};
+  }},
 }};
 "#
     );
