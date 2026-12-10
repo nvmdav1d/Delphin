@@ -775,7 +775,11 @@ impl Workspace {
                     }
                 }
             }
-            TerminalNotification::TitleChanged(_) | TerminalNotification::CwdChanged(_) => {
+            TerminalNotification::TitleChanged(_) => {
+                should_notify = true;
+            }
+            TerminalNotification::CwdChanged(cwd) => {
+                self.widgets.tick_now(&self.config.widget, Some(cwd.as_str()), false);
                 should_notify = true;
             }
         }
@@ -1457,6 +1461,12 @@ impl Workspace {
             self.toast = Some(format!("Failed to save widgets: {e}"));
         } else {
             self.config.widget = list;
+            let active_cwd = self
+                .tabs
+                .get(self.active_tab)
+                .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
+            self.widgets
+                .tick_now(&self.config.widget, active_cwd.as_deref(), false);
         }
         cx.notify();
     }

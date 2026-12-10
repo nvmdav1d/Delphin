@@ -142,15 +142,18 @@ impl Terminal {
                 if self.last_replay_capture.elapsed() >= Duration::from_secs(1) {
                     self.capture_replay_frame();
                 }
-                if self.last_wakeup_notify.elapsed() >= Duration::from_millis(12) {
-                    self.last_wakeup_notify = Instant::now();
-                    self.wakeup_pending = false;
-                    cx.emit(TerminalNotification::OutputActivity);
-                    cx.notify();
-                } else if !self.wakeup_pending {
+                if !self.wakeup_pending {
                     self.wakeup_pending = true;
+                    // Micro-coalesce PTY bursts (4ms for interactive typing so fish/zsh
+                    // hide-cursor + redraw + show-cursor land in one atomic frame; 12ms
+                    // during sustained streaming output to prevent redraw storms).
+                    let delay_ms = if self.last_wakeup_notify.elapsed() < Duration::from_millis(32) {
+                        12
+                    } else {
+                        4
+                    };
                     cx.spawn(async move |this, cx| {
-                        smol::Timer::after(Duration::from_millis(12)).await;
+                        smol::Timer::after(Duration::from_millis(delay_ms)).await;
                         let _ = this.update(cx, |term, cx| {
                             if term.wakeup_pending {
                                 term.wakeup_pending = false;

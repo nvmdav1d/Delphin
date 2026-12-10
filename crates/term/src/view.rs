@@ -111,6 +111,7 @@ pub struct TerminalView {
     pending_selection: Option<PendingDrag>,
     mouse_button_held: Option<u8>,
     cursor_visible: bool,
+    last_keystroke: Instant,
     layout_state: Rc<TerminalLayoutState>,
 }
 
@@ -154,14 +155,21 @@ impl TerminalView {
         })
         .detach();
 
-        // Cursor blink timer (530ms); skips unfocused/hidden panes to keep idle CPU ~0%.
+        // Cursor blink timer (530ms); pauses while actively typing and skips unfocused panes.
         cx.spawn(async move |this, cx| {
             loop {
                 smol::Timer::after(Duration::from_millis(530)).await;
                 let Ok(()) = this.update(cx, |view, cx| {
                     if view.style.cursor_blink && view.layout_state.focused.get() {
-                        view.cursor_visible = !view.cursor_visible;
-                        cx.notify();
+                        if view.last_keystroke.elapsed() < Duration::from_millis(600) {
+                            if !view.cursor_visible {
+                                view.cursor_visible = true;
+                                cx.notify();
+                            }
+                        } else {
+                            view.cursor_visible = !view.cursor_visible;
+                            cx.notify();
+                        }
                     } else if !view.cursor_visible {
                         view.cursor_visible = true;
                         cx.notify();
@@ -186,6 +194,7 @@ impl TerminalView {
             pending_selection: None,
             mouse_button_held: None,
             cursor_visible: true,
+            last_keystroke: Instant::now() - Duration::from_secs(2),
             layout_state,
         }
     }
@@ -280,6 +289,7 @@ impl TerminalView {
             .update(cx, |term, cx| term.handle_keystroke(&event.keystroke, cx));
         if handled {
             self.terminal.update(cx, |t, cx| t.clear_selection(cx));
+            self.last_keystroke = Instant::now();
             self.cursor_visible = true;
             cx.stop_propagation();
         }

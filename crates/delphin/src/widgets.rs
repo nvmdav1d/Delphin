@@ -104,6 +104,17 @@ impl WidgetManager {
         self.custom_last_run.remove(id);
     }
 
+    /// Immediately re-sample built-in hardware/git/clock widgets and launch any due custom widgets.
+    pub fn tick_now(
+        &mut self,
+        widgets: &[WidgetConfig],
+        active_cwd: Option<&str>,
+        detailed_mem: bool,
+    ) -> bool {
+        self.last_hw_sample = Instant::now() - Duration::from_secs(10);
+        self.tick(widgets, active_cwd, detailed_mem)
+    }
+
     /// Called on the 500ms background tick. Updates built-in metrics (throttled to ~2s)
     /// and schedules due custom `[[widget]]` commands asynchronously.
     pub fn tick(
@@ -203,9 +214,14 @@ impl WidgetManager {
                     }
                     if let Ok(out) = proc.output() {
                         let stdout = String::from_utf8_lossy(&out.stdout);
-                        if let Some(val) = parse_command_output(&stdout) {
-                            let _ = tx.try_send((id.clone(), val));
-                        }
+                        let val = parse_command_output(&stdout).unwrap_or_else(|| WidgetValue {
+                            text: "—".to_string(),
+                            detail: Some("No output".to_string()),
+                            percent: None,
+                            color: None,
+                            lines: vec!["No output".to_string()],
+                        });
+                        let _ = tx.try_send((id.clone(), val));
                     }
                     if let Ok(mut set) = inflight.lock() {
                         set.remove(&id);
@@ -238,12 +254,21 @@ impl WidgetManager {
                 color: Some(usage_color(mem_pct / 100.0)),
                 lines: Vec::new(),
             }),
-            WidgetKind::Git => self.git_branch.as_ref().map(|b| WidgetValue {
-                text: b.clone(),
-                detail: self.git_repo_root.clone(),
-                percent: None,
-                color: Some(delphin_term::hex(0xcba6f7)),
-                lines: Vec::new(),
+            WidgetKind::Git => Some(match self.git_branch.as_ref() {
+                Some(b) => WidgetValue {
+                    text: b.clone(),
+                    detail: self.git_repo_root.clone(),
+                    percent: None,
+                    color: Some(delphin_term::hex(0xcba6f7)),
+                    lines: Vec::new(),
+                },
+                None => WidgetValue {
+                    text: "no repo".to_string(),
+                    detail: Some("Open a git directory".to_string()),
+                    percent: None,
+                    color: None,
+                    lines: Vec::new(),
+                },
             }),
             WidgetKind::Clock => Some(WidgetValue {
                 text: self.clock_text.clone(),
@@ -252,7 +277,15 @@ impl WidgetManager {
                 color: None,
                 lines: Vec::new(),
             }),
-            WidgetKind::Command => self.custom_values.get(&w.id).cloned(),
+            WidgetKind::Command => Some(self.custom_values.get(&w.id).cloned().unwrap_or_else(
+                || WidgetValue {
+                    text: "…".to_string(),
+                    detail: Some("Running…".to_string()),
+                    percent: None,
+                    color: None,
+                    lines: vec!["Running…".to_string()],
+                },
+            )),
             WidgetKind::AgyTokens => None, // rendered directly from AgyUsageSnapshot
         }?;
         if override_color.is_some() {
