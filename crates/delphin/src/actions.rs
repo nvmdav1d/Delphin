@@ -591,4 +591,15 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn key_context_predicate_requires_non_empty_workspace_context() {
+        let pred = gpui::KeyBindingContextPredicate::parse(KEY_CTX.unwrap()).unwrap();
+        let workspace_ctx = gpui::KeyContext::parse("Workspace").unwrap();
+        let recording_ctx = gpui::KeyContext::parse("RecordingKeybind").unwrap();
+
+        assert!(pred.eval(&[workspace_ctx]));
+        assert!(!pred.eval(&[recording_ctx]));
+        assert!(!pred.eval(&[]));
+    }
 }
