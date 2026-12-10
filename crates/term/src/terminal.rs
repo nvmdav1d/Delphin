@@ -65,7 +65,7 @@ pub struct Terminal {
     cmd_exec_pos: Option<(usize, i32)>,
     last_cmd_range: Option<((usize, i32), (usize, i32))>,
     marks: Vec<i32>,
-    replay_frames: VecDeque<Vec<String>>,
+    replay_frames: VecDeque<String>,
     last_replay_capture: Instant,
     last_replay_hash: u64,
     pub cols: usize,
@@ -115,7 +115,7 @@ impl Terminal {
             cmd_exec_pos: None,
             last_cmd_range: None,
             marks: Vec::new(),
-            replay_frames: VecDeque::with_capacity(40),
+            replay_frames: VecDeque::new(),
             last_replay_capture: Instant::now() - Duration::from_secs(2),
             last_replay_hash: 0,
             cols: opts.size.num_cols as usize,
@@ -644,32 +644,39 @@ impl Terminal {
         let grid = guard.grid();
         let cols = grid.columns();
         let rows = grid.screen_lines();
-        let mut frame = Vec::with_capacity(rows);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut frame = String::with_capacity(rows * 32);
+        let mut line_buf = String::with_capacity(cols);
         for r in 0..rows {
+            if r > 0 {
+                frame.push('\n');
+            }
             let line = &grid[Line(r as i32)];
-            let mut s = String::with_capacity(cols);
+            line_buf.clear();
             for c in 0..cols {
                 let ch = line[Column(c)].c;
-                s.push(if ch == '\0' { ' ' } else { ch });
+                line_buf.push(if ch == '\0' { ' ' } else { ch });
             }
-            let trimmed = s.trim_end().to_string();
-            trimmed.hash(&mut hasher);
-            frame.push(trimmed);
+            frame.push_str(line_buf.trim_end());
         }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        frame.hash(&mut hasher);
         let h = hasher.finish();
         if h != self.last_replay_hash {
             self.last_replay_hash = h;
-            if self.replay_frames.len() >= 40 {
+            if self.replay_frames.len() >= 20 {
                 self.replay_frames.pop_front();
             }
+            frame.shrink_to_fit();
             self.replay_frames.push_back(frame);
         }
     }
 
     /// Snapshot recent screen frames for Instant Replay scrubbing.
     pub fn replay_frames(&self) -> Vec<Vec<String>> {
-        self.replay_frames.iter().cloned().collect()
+        self.replay_frames
+            .iter()
+            .map(|f| f.split('\n').map(str::to_string).collect())
+            .collect()
     }
 
     /// Extract an `http://` or `https://` URL under `(col, row)` on the visible screen.

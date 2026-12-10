@@ -110,6 +110,7 @@ impl IpcServer {
 
         std::thread::Builder::new()
             .name("delphin-ipc".into())
+            .stack_size(128 * 1024)
             .spawn(move || {
                 for conn in listener.incoming().flatten() {
                     let reader = BufReader::new(conn);

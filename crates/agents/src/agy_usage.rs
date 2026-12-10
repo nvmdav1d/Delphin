@@ -392,8 +392,8 @@ impl AgyUsageTracker {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
 
-            // Skip very old conversations (>7 days) unless already cached.
-            if now_secs.saturating_sub(mtime_secs) > 7 * 86_400 && !self.cache.contains_key(&conv_id) {
+            // Skip old conversations (>48h) unless already cached to keep startup & memory lean.
+            if now_secs.saturating_sub(mtime_secs) > 2 * 86_400 && !self.cache.contains_key(&conv_id) {
                 continue;
             }
 
@@ -473,12 +473,13 @@ impl AgyUsageTracker {
             .and_then(|id| list.iter().find(|u| u.conversation_id == id).cloned())
             .or_else(|| list.first().cloned());
 
-        list.truncate(12);
-        // Prune stale cached transcripts beyond the top 16 to bound memory.
-        if self.cache.len() > 16 {
+        list.truncate(8);
+        // Prune stale cached transcripts beyond the top 8 to bound memory.
+        if self.cache.len() > 8 {
             let keep: std::collections::HashSet<String> =
                 list.iter().map(|u| u.conversation_id.clone()).collect();
             self.cache.retain(|id, _| keep.contains(id));
+            self.cache.shrink_to_fit();
         }
         self.snapshot = AgyUsageSnapshot {
             active,
@@ -582,13 +583,22 @@ fn parse_transcript_into(
         let maybe_tokens = line.contains("input_tokens") || line.contains("output_tokens");
         if !maybe_user && !maybe_tokens {
             line.clear();
+        if line.capacity() > 64 * 1024 {
+            line.shrink_to(4096);
+        }
             continue;
         }
         let Ok(row) = serde_json::from_str::<TranscriptRow>(&line) else {
             line.clear();
+        if line.capacity() > 64 * 1024 {
+            line.shrink_to(4096);
+        }
             continue;
         };
         line.clear();
+        if line.capacity() > 64 * 1024 {
+            line.shrink_to(4096);
+        }
         if maybe_user
             && row.source.eq_ignore_ascii_case("USER")
             && let Some(ref c) = row.content

@@ -81,6 +81,11 @@ impl PrepaintScratch {
     }
 }
 
+thread_local! {
+    /// Shared across all panes on the UI thread (prepaint is sequential), avoiding per-pane buffers.
+    static PREPAINT_SCRATCH: RefCell<PrepaintScratch> = RefCell::new(PrepaintScratch::new());
+}
+
 struct TerminalLayoutState {
     cell_size: Cell<(Pixels, Pixels)>,
     bounds: Cell<Bounds<Pixels>>,
@@ -89,7 +94,6 @@ struct TerminalLayoutState {
     has_animated_image: Cell<bool>,
     next_frame_ms: Cell<u64>,
     anim_wake_tx: smol::channel::Sender<()>,
-    scratch: RefCell<PrepaintScratch>,
 }
 
 /// Interactive GPUI view wrapping a `Terminal` entity.
@@ -129,7 +133,6 @@ impl TerminalView {
             has_animated_image: Cell::new(false),
             next_frame_ms: Cell::new(50),
             anim_wake_tx,
-            scratch: RefCell::new(PrepaintScratch::new()),
         });
 
         // Animated GIF ticker: sleeps on channel with 0% CPU when no GIF is visible.
@@ -745,6 +748,11 @@ impl Element for TerminalElement {
 
         let term_ref = self.terminal.read(cx);
         let term_arc = term_ref.term().clone();
+        let palette = &self.style.palette;
+        let mut bg_rects: Vec<BgRect> = Vec::with_capacity(16);
+        let mut shaped_rows = Vec::new();
+
+        let (display_offset, history_size, screen_lines, cursor) = PREPAINT_SCRATCH.with(|cell| {
         let guard = term_arc.lock();
         let content = guard.renderable_content();
         let display_offset = content.display_offset as i32;
@@ -752,9 +760,8 @@ impl Element for TerminalElement {
         let history_size = guard.grid().history_size();
         let screen_lines = guard.grid().screen_lines();
         let screen_cols = guard.grid().columns();
-        let palette = &self.style.palette;
-
-        let mut scratch = self.layout_state.scratch.borrow_mut();
+        shaped_rows.reserve(screen_lines);
+        let mut scratch = cell.borrow_mut();
         if scratch.row_texts.len() < screen_lines {
             scratch
                 .row_texts
@@ -774,7 +781,6 @@ impl Element for TerminalElement {
             row_texts,
             row_runs,
         } = &mut *scratch;
-        let mut bg_rects: Vec<BgRect> = Vec::with_capacity(16);
 
         for indexed in content.display_iter {
             let row_i = indexed.point.line.0 + display_offset;
@@ -945,7 +951,6 @@ impl Element for TerminalElement {
             }
         }
 
-        let mut shaped_rows = Vec::with_capacity(screen_lines);
         for (row, (text, runs)) in row_texts.iter().zip(row_runs.iter_mut()).enumerate() {
             let trimmed_len = text.trim_end_matches(' ').len();
             let has_decoration = runs
@@ -982,6 +987,8 @@ impl Element for TerminalElement {
             let line = text_system.shape_line(s, font_size, runs, None);
             shaped_rows.push(ShapedRow { row, line });
         }
+        (display_offset, history_size, screen_lines, cursor)
+        });
 
         // Snapshot visible inline images & animated GIFs.
         let now = Instant::now();

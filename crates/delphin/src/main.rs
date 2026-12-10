@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use delphin_config::{default_config_path, load_config};
 use delphin_ipc::{IpcMessage, IpcServer, default_socket_path};
-use delphin_macos::{init_notifications, register_finder_service, register_global_hotkey, set_dock_badge};
+use delphin_macos::{
+    init_notifications, register_finder_service, register_global_hotkey, set_dock_badge,
+    trim_memory,
+};
 use gpui::App;
 
 use crate::actions::{register_keybindings, register_menus};
@@ -158,6 +161,16 @@ fn main() {
             loop {
                 cx.update(refresh_agy_quota_async);
                 smol::Timer::after(Duration::from_secs(60)).await;
+            }
+        })
+        .detach();
+
+        // Periodically return unused libmalloc heap pages to macOS (after startup burst + every 30s).
+        cx.spawn(async move |_| {
+            smol::Timer::after(Duration::from_millis(2500)).await;
+            loop {
+                trim_memory();
+                smol::Timer::after(Duration::from_secs(30)).await;
             }
         })
         .detach();

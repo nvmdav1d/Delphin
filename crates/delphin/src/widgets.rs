@@ -188,22 +188,25 @@ impl WidgetManager {
             let tx = self.custom_tx.clone();
             let inflight = self.custom_in_flight.clone();
 
-            std::thread::spawn(move || {
-                let mut proc = std::process::Command::new("/bin/sh");
-                proc.args(["-c", &cmd]);
-                if let Some(ref dir) = cwd {
-                    proc.current_dir(dir);
-                }
-                if let Ok(out) = proc.output() {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    if let Some(val) = parse_command_output(&stdout) {
-                        let _ = tx.try_send((id.clone(), val));
+            let _ = std::thread::Builder::new()
+                .name("delphin-widget".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    let mut proc = std::process::Command::new("/bin/sh");
+                    proc.args(["-c", &cmd]);
+                    if let Some(ref dir) = cwd {
+                        proc.current_dir(dir);
                     }
-                }
-                if let Ok(mut set) = inflight.lock() {
-                    set.remove(&id);
-                }
-            });
+                    if let Ok(out) = proc.output() {
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        if let Some(val) = parse_command_output(&stdout) {
+                            let _ = tx.try_send((id.clone(), val));
+                        }
+                    }
+                    if let Ok(mut set) = inflight.lock() {
+                        set.remove(&id);
+                    }
+                });
         }
 
         changed

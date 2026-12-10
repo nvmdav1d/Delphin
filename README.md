@@ -27,22 +27,23 @@ A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](htt
 
 Measured directly on **Apple M3 (macOS 27.2.1)** using `du -sh`, `ps -o rss`, and macOS `footprint` (the same physical-footprint metric shown in Activity Monitor's Memory column):
 
-| Metric | **Delphin** (Metal GPU) | **macOS Terminal.app** (CPU) | **iTerm2** |
+| Metric | **Delphin** (1 tab / 7 tabs) | **macOS Terminal.app** (CPU) | **iTerm2** |
 | --- | --- | --- | --- |
 | **App Bundle on Disk** | **7.9 MB** (`24.5×` smaller than iTerm2) | 3.5 MB | 194 MB |
-| **Resident Memory (RSS)** | **~101 MB** | ~40 MB | ~120–250 MB\* |
-| **Physical Footprint (`footprint`)** | **160 MB** | 123 MB | ~150–300 MB\* |
-| **Rust Heap (`Malloc Small`)** | **36 MB** | — | — |
-| **Metal GPU Surfaces (`IOSurface` + graphics)** | **101 MB** (Retina GPU + vibrancy) | CPU-rendered | Metal GPU (when enabled) |
+| **Physical Footprint (`footprint`)** | **116 MB** (1 tab) · **128 MB** (7 tabs) | 123 MB | ~150–300 MB\* |
+| **Resident Memory (RSS)** | **109 MB** (1 tab) · **115 MB** (7 tabs) | ~40 MB | ~120–250 MB\* |
+| **Rust Heap (`Malloc Small`)** | **24 MB** | — | — |
+| **Metal GPU Surfaces (`IOSurface` + graphics)** | **~79 MB** (Retina GPU + Metal atlas) | CPU-rendered | Metal GPU (when enabled) |
 
 \* _iTerm2 memory varies with Metal renderer, Python runtime, and scrollback; Electron-based terminals typically use 350–700+ MB._
 
-### Breakdown of Delphin's 160 MB Physical Footprint (`footprint <pid>`)
+### Breakdown of Delphin's 116 MB Physical Footprint (`footprint <pid>`)
 
-- **36 MB** — Rust application heap (`Malloc Small`: terminal grid, scrollback, agent registry, widgets, themes)
-- **8.6 MB** — Thread stacks
-- **~101 MB** — macOS Metal / GPU graphics surfaces (`50 MB IOSurface` + `45 MB graphics` + `6.6 MB IOAccelerator`) for Retina 120Hz GPU compositing and frosted-glass vibrancy
-- **~14 MB** — Loaded libraries, CoreUI, and static data
+- **24 MB** — Application heap (`Malloc Small`: `alacritty_terminal`, CoreText, GPUI, agent registry, widgets, themes)
+- **~79 MB** — macOS Metal / GPU graphics floor (`45 MB` Metal glyph/image atlas & shaders + `27 MB` triple-buffered Retina `IOSurface` swapchain + `6.6 MB` `IOAccelerator`)
+- **1.5 MB** — Thread stacks (128 KB stacks for IPC & widget threads)
+- **~11 MB** — Loaded libraries, CoreUI, and static data
+- **+2 MB per extra tab**: Going from 1 tab to 7 live `fish` tabs adds only **12 MB** total (`116 MB → 128 MB`), aided by a shared thread-local `PrepaintScratch` buffer, compact single-string Instant Replay frames, bounded transcript caching, and periodic `malloc_zone_pressure_relief` (`MADV_FREE`).
 
 Reproduce on your own Mac:
 
