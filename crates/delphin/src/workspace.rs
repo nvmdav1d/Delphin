@@ -267,6 +267,7 @@ pub struct Workspace {
     sidebar_added_width: f32,
     sidebar_expected_width: Option<f32>,
     focused_widget: Option<String>,
+    sidebar_agent_tab: Option<AgentKind>,
     overlay: Option<OverlayMode>,
     recording_keybind: Option<String>,
     widget_draft: Option<WidgetDraft>,
@@ -401,6 +402,7 @@ impl Workspace {
             sidebar_added_width: 0.0,
             sidebar_expected_width: None,
             focused_widget: None,
+            sidebar_agent_tab: None,
             overlay: initial_overlay,
             recording_keybind: None,
             widget_draft: None,
@@ -819,6 +821,14 @@ impl Workspace {
             .agents
             .get(&pane_id)
             .and_then(|s| s.session_id.clone())
+    }
+
+    pub fn active_pane_agent_kind(&self, cx: &gpui::App) -> Option<AgentKind> {
+        let pane_id = self.active_pane_id(cx)?;
+        cx.global::<AppState>()
+            .agents
+            .get(&pane_id)
+            .map(|s| s.agent)
     }
 
     pub fn write_bytes_to_pane(&self, pane_id: &str, bytes: &[u8], cx: &gpui::App) -> bool {
@@ -2291,22 +2301,31 @@ impl Workspace {
         qt.toggle(opts, style, height, blur, cx);
     }
 
-    fn launch_agy_resume(
+    fn launch_agent_resume(
         &mut self,
+        agent: AgentKind,
         conversation_id: Option<&str>,
+        cwd: Option<&str>,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.overlay = None;
-        let cmd = match conversation_id {
-            Some(id) => format!("agy --resume {id}"),
-            None => "agy --continue".to_string(),
+        let cmd = match (agent, conversation_id) {
+            (AgentKind::Agy, Some(id)) => format!("agy --resume {id}"),
+            (AgentKind::Agy, None) => "agy --continue".to_string(),
+            (AgentKind::Claude, Some(id)) => format!("claude --resume {id}"),
+            (AgentKind::Claude, None) => "claude --continue".to_string(),
+            (AgentKind::Opencode, Some(id)) => format!("opencode -s {id}"),
+            (AgentKind::Opencode, None) => "opencode -c".to_string(),
+            (AgentKind::Gemini, _) => "gemini --resume".to_string(),
+            (AgentKind::Codex, _) => "codex".to_string(),
         };
+        let cwd_path = cwd.filter(|s| !s.is_empty()).map(PathBuf::from);
         if split {
             self.split_active(SplitAxis::Vertical, Some(cmd), window, cx);
         } else {
-            self.open_tab_in_and_focus(None, Some(cmd), window, cx);
+            self.open_tab_in_and_focus(cwd_path, Some(cmd), window, cx);
         }
         cx.notify();
     }
@@ -2441,7 +2460,8 @@ impl Workspace {
                 window.focus(&self.focus_handle, cx);
             }
             PaletteCommand::ContinueAgyLatest => {
-                self.launch_agy_resume(None, target != LaunchTarget::NewTab, window, cx);
+                let agent = self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
+                self.launch_agent_resume(agent, None, None, target != LaunchTarget::NewTab, window, cx);
             }
             PaletteCommand::JumpNextWaitingAgent => self.jump_next_waiting_agent(cx),
             PaletteCommand::InstallHooks => self.run_install_hooks(cx),
@@ -2634,8 +2654,32 @@ impl Workspace {
             return;
         }
 
-        // Snapshot agy recent list outside mutable borrow on self.overlay.
+        // Snapshot agy/Claude/OpenCode recent lists outside mutable borrow on self.overlay.
+        let all_agent_recent: Vec<(AgentKind, String, String, Option<String>)> = {
+            let snap = cx.global::<AppState>().agy_usage.snapshot();
+            let mut items: Vec<(u64, AgentKind, String, String, Option<String>)> = Vec::new();
+            for u in snap
+                .recent
+                .iter()
+                .chain(snap.claude_recent.iter())
+                .chain(snap.opencode_recent.iter())
+            {
+                items.push((
+                    u.updated_unix_secs,
+                    u.agent,
+                    u.conversation_id.clone(),
+                    format!("{} {} {}", u.agent.display_name(), u.title, u.model),
+                    u.cwd.clone(),
+                ));
+            }
+            items.sort_by_key(|it| std::cmp::Reverse(it.0));
+            items
+                .into_iter()
+                .map(|(_, a, id, hay, cwd)| (a, id, hay, cwd))
+                .collect()
+        };
         let agy_recent = cx.global::<AppState>().agy_usage.snapshot().recent.clone();
+        let _ = &agy_recent;
         let paste_hist = self.paste_history.clone();
         let snippets = self.config.snippet.clone();
         let cmd_clear = event.keystroke.modifiers.platform && key == "backspace";
@@ -2710,14 +2754,13 @@ impl Workspace {
                 selected,
             } => {
                 let q = query.clone();
-                let filtered: Vec<String> = agy_recent
+                let filtered: Vec<(AgentKind, String, Option<String>)> = all_agent_recent
                     .iter()
-                    .filter(|u| {
-                        crate::palette::fuzzy_matches(&q, &u.title)
-                            || crate::palette::fuzzy_matches(&q, &u.model)
-                            || crate::palette::fuzzy_matches(&q, &u.conversation_id)
+                    .filter(|(_, id, hay, _)| {
+                        crate::palette::fuzzy_matches(&q, hay)
+                            || crate::palette::fuzzy_matches(&q, id)
                     })
-                    .map(|u| u.conversation_id.clone())
+                    .map(|(a, id, _, cwd)| (*a, id.clone(), cwd.clone()))
                     .collect();
                 let total = 1 + filtered.len();
                 match key {
@@ -2735,12 +2778,19 @@ impl Workspace {
                     "enter" => {
                         let use_split = *split;
                         let sel = *selected;
-                        let conv_id = if sel == 0 {
-                            None
-                        } else {
-                            filtered.get(sel - 1).cloned()
-                        };
-                        self.launch_agy_resume(conv_id.as_deref(), use_split, window, cx);
+                        if sel == 0 {
+                            let preferred = self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
+                            self.launch_agent_resume(preferred, None, None, use_split, window, cx);
+                        } else if let Some((agent, conv_id, cwd)) = filtered.get(sel - 1).cloned() {
+                            self.launch_agent_resume(
+                                agent,
+                                Some(&conv_id),
+                                cwd.as_deref(),
+                                use_split,
+                                window,
+                                cx,
+                            );
+                        }
                         cx.stop_propagation();
                         return;
                     }
@@ -3361,6 +3411,8 @@ impl Workspace {
         {
             if w.kind == WidgetKind::AgyTokens {
                 let now_secs = now_unix_secs();
+                let active_agent = self.active_pane_agent_kind(cx);
+                let display_usage = agy_snap.best_active(active_agent);
                 let five_hour = agy_quota.and_then(|q| {
                     q.five_hour_for_model(agy_snap.active.as_ref().map(|u| u.model.as_str()))
                 });
@@ -3399,13 +3451,16 @@ impl Workspace {
                         )
                         .into_any_element()
                 } else {
+                    let burn = display_usage
+                        .map(|u| agy_snap.rolling_5h_for(u.agent))
+                        .unwrap_or(agy_snap.rolling_5h_tokens);
                     div()
                         .text_color(fg.opacity(0.55))
-                        .child(format!("5h {}", format_tokens(agy_snap.rolling_5h_tokens)))
+                        .child(format!("5h {}", format_tokens(burn)))
                         .into_any_element()
                 };
 
-                if let Some(ref u) = agy_snap.active {
+                if let Some(u) = display_usage {
                     let ratio = u.context_ratio();
                     let pct = (ratio * 100.0).round() as u32;
                     let bar_color = context_bar_color(ratio);
@@ -3419,6 +3474,11 @@ impl Workspace {
                     } else {
                         delphin_term::hex(0xa6e3a1)
                     };
+                    let cost_badge = u.cost_usd.filter(|&c| c > 0.0).map(|c| {
+                        div()
+                            .text_color(fg.opacity(0.65))
+                            .child(format!("${c:.2}"))
+                    });
                     right_widgets = right_widgets.child(
                         div()
                             .id("statusbar-agy-pill")
@@ -3436,6 +3496,12 @@ impl Workspace {
                                 ws.open_widget_from_statusbar("agy_tokens".into(), window, cx);
                             }))
                             .child(div().text_color(run_color).child(run_icon))
+                            .child(
+                                div()
+                                    .text_color(accent)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .child(u.agent.display_name()),
+                            )
                             .child(div().text_color(fg.opacity(0.85)).child(u.model.clone()))
                             .child(
                                 div()
@@ -3452,6 +3518,7 @@ impl Workspace {
                                     ),
                             )
                             .child(div().text_color(bar_color).child(format!("{pct}%")))
+                            .children(cost_badge)
                             .child(div().text_color(fg.opacity(0.28)).child("│"))
                             .child(quota_el),
                     );
@@ -3714,12 +3781,20 @@ impl Workspace {
                     )
                     .child(rows)
             });
-        let agy_card = if show_agy_in_sidebar {
-            agy_snap.active.as_ref()
+        let selected_agent = self
+            .sidebar_agent_tab
+            .or_else(|| self.active_pane_agent_kind(cx))
+            .filter(|a| matches!(a, AgentKind::Agy | AgentKind::Claude | AgentKind::Opencode));
+        let selected_usage = if show_agy_in_sidebar {
+            agy_snap.best_active(selected_agent)
         } else {
             None
-        }
-        .map(|u| {
+        };
+        let agy_card = selected_usage.map(|u| {
+            let cur_agent = u.agent;
+            let recent_list = agy_snap.recent_for(cur_agent);
+            let roll_5h = agy_snap.rolling_5h_for(cur_agent);
+            let roll_24h = agy_snap.rolling_24h_for(cur_agent);
             let ratio = u.context_ratio();
             let pct = ratio * 100.0;
             let bar_color = context_bar_color(ratio);
@@ -3747,14 +3822,57 @@ impl Workspace {
                     )
             };
 
+            let mut agent_switcher = div().flex().items_center().gap_1();
+            for (kind, short_lbl) in [
+                (AgentKind::Agy, "agy"),
+                (AgentKind::Claude, "Claude"),
+                (AgentKind::Opencode, "OpenCode"),
+            ] {
+                if agy_snap.active_for(kind).is_none() && cur_agent != kind {
+                    continue;
+                }
+                let is_sel = cur_agent == kind;
+                agent_switcher = agent_switcher.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("side-ag-tab-{short_lbl}")))
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_xs()
+                        .bg(if is_sel {
+                            accent.opacity(0.24)
+                        } else {
+                            fg.opacity(0.05)
+                        })
+                        .hover(|s| s.bg(fg.opacity(0.12)))
+                        .text_color(if is_sel { accent } else { muted })
+                        .font_weight(if is_sel {
+                            gpui::FontWeight::BOLD
+                        } else {
+                            gpui::FontWeight::NORMAL
+                        })
+                        .child(short_lbl)
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.sidebar_agent_tab = Some(kind);
+                            cx.notify();
+                        })),
+                );
+            }
+
             let mut recent_rows = div().flex().flex_col().gap_1().mt_2();
-            if !agy_snap.recent.is_empty() {
+            if !recent_list.is_empty() {
                 recent_rows = recent_rows.child(
                     div()
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(div().text_xs().text_color(muted).child("Resume agy session"))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("Resume {} session", cur_agent.display_name())),
+                        )
                         .child(
                             div()
                                 .id("agy-continue-latest-btn")
@@ -3767,14 +3885,21 @@ impl Workspace {
                                 .text_xs()
                                 .text_color(accent)
                                 .child("↻ Continue")
-                                .on_click(cx.listener(|ws, _, window, cx| {
-                                    ws.launch_agy_resume(None, false, window, cx);
+                                .on_click(cx.listener(move |ws, _, window, cx| {
+                                    ws.launch_agent_resume(cur_agent, None, None, false, window, cx);
                                 })),
                         ),
                 );
-                for r in agy_snap.recent.iter().take(5) {
+                for r in recent_list.iter().take(5) {
                     let conv_id = r.conversation_id.clone();
+                    let r_cwd = r.cwd.clone();
+                    let r_agent = r.agent;
                     let r_pct = (r.context_ratio() * 100.0).round() as u32;
+                    let sub_info = if let Some(c) = r.cost_usd.filter(|&x| x > 0.0) {
+                        format!("{r_pct}% ctx · ${c:.2}")
+                    } else {
+                        format!("{r_pct}% ctx · {} out", format_tokens(r.total_output))
+                    };
                     recent_rows = recent_rows.child(
                         div()
                             .id(gpui::SharedString::from(format!("agy-res-{}", r.conversation_id)))
@@ -3788,7 +3913,14 @@ impl Workspace {
                             .flex_col()
                             .gap_0p5()
                             .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.launch_agy_resume(Some(&conv_id), false, window, cx);
+                                ws.launch_agent_resume(
+                                    r_agent,
+                                    Some(&conv_id),
+                                    r_cwd.as_deref(),
+                                    false,
+                                    window,
+                                    cx,
+                                );
                             }))
                             .child(
                                 div()
@@ -3804,12 +3936,21 @@ impl Workspace {
                                     .justify_between()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(format!("{r_pct}% ctx · {} out", format_tokens(r.total_output)))
+                                    .child(sub_info)
                                     .child(format_ago(r.updated_unix_secs)),
                             ),
                     );
                 }
             }
+
+            let second_right = if let Some(cost) = u.cost_usd.filter(|&c| c > 0.0) {
+                metric_box("Session Cost", format!("${cost:.2}"))
+            } else {
+                metric_box(
+                    "Turns · 1m",
+                    format!("{} · {}/m", u.turns, format_tokens(u.recent_tokens_1m)),
+                )
+            };
 
             div()
                 .p_3()
@@ -3823,13 +3964,7 @@ impl Workspace {
                         .flex()
                         .justify_between()
                         .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(accent)
-                                .child("ANTIGRAVITY (agy)"),
-                        )
+                        .child(agent_switcher)
                         .child(
                             div()
                                 .px_1p5()
@@ -3901,25 +4036,17 @@ impl Workspace {
                             "Cache Hit",
                             format!("{:.0}% ({})", u.cache_hit_percent(), format_tokens(u.total_cache_read)),
                         ))
-                        .child(metric_box(
-                            "Turns · 1m",
-                            format!("{} · {}/m", u.turns, format_tokens(u.recent_tokens_1m)),
-                        )),
+                        .child(second_right),
                 )
                 .child(
                     div()
                         .flex()
                         .gap_1p5()
-                        .child(metric_box("5h Burn", format_tokens(agy_snap.rolling_5h_tokens)))
-                        .child(metric_box("24h Burn", format_tokens(agy_snap.rolling_24h_tokens))),
+                        .child(metric_box("5h Burn", format_tokens(roll_5h)))
+                        .child(metric_box("24h Burn", format_tokens(roll_24h))),
                 )
                 .child(recent_rows)
         });
-
-        let agy_high_ctx = agy_snap
-            .active
-            .as_ref()
-            .is_some_and(|u| u.context_ratio() >= 0.70);
 
         let mut list = div().flex().flex_col().gap_2().p_3().flex_1();
         if sessions.is_empty() {
@@ -3941,7 +4068,9 @@ impl Workspace {
                     .and_then(|p| p.rsplit('/').next())
                     .unwrap_or("~");
                 let elapsed = format_elapsed(sess.elapsed_secs());
-                let show_compact = sess.agent == AgentKind::Agy && agy_high_ctx;
+                let show_compact = agy_snap
+                    .active_for(sess.agent)
+                    .is_some_and(|u| u.context_ratio() >= 0.70);
                 let show_stop = matches!(sess.state, AgentState::Working | AgentState::NeedsInput);
 
                 let tool_pill = sess.current_tool.as_ref().map(|tool| {
@@ -5221,15 +5350,20 @@ impl Workspace {
                 selected,
             } => {
                 let use_split = *split;
-                let filtered: Vec<_> = agy_snap
+                let preferred_agent = self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
+                let mut combined: Vec<_> = agy_snap
                     .recent
                     .iter()
+                    .chain(agy_snap.claude_recent.iter())
+                    .chain(agy_snap.opencode_recent.iter())
                     .filter(|u| {
                         crate::palette::fuzzy_matches(query, &u.title)
                             || crate::palette::fuzzy_matches(query, &u.model)
+                            || crate::palette::fuzzy_matches(query, u.agent.display_name())
                             || crate::palette::fuzzy_matches(query, &u.conversation_id)
                     })
                     .collect();
+                combined.sort_by_key(|u| std::cmp::Reverse(u.updated_unix_secs));
 
                 let mut rows = div().flex().flex_col().gap_1().mt_2();
                 rows = rows.child(
@@ -5253,7 +5387,10 @@ impl Workspace {
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child("↻ Continue Most Recent Session (agy --continue)"),
+                                .child(format!(
+                                    "↻ Continue Most Recent {} Session",
+                                    preferred_agent.display_name()
+                                )),
                         )
                         .child(
                             div()
@@ -5261,14 +5398,21 @@ impl Workspace {
                                 .child(if use_split { "split" } else { "new tab" }),
                         )
                         .on_click(cx.listener(move |ws, _, window, cx| {
-                            ws.launch_agy_resume(None, use_split, window, cx);
+                            ws.launch_agent_resume(preferred_agent, None, None, use_split, window, cx);
                         })),
                 );
 
-                for (idx, sess) in filtered.iter().enumerate() {
+                for (idx, sess) in combined.iter().enumerate() {
                     let is_sel = *selected == idx + 1;
                     let conv_id = sess.conversation_id.clone();
+                    let s_cwd = sess.cwd.clone();
+                    let s_agent = sess.agent;
                     let pct = (sess.context_ratio() * 100.0).round() as u32;
+                    let cost_txt = sess
+                        .cost_usd
+                        .filter(|&c| c > 0.0)
+                        .map(|c| format!(" · ${c:.2}"))
+                        .unwrap_or_default();
                     rows = rows.child(
                         div()
                             .id(gpui::SharedString::from(format!("agy-resume-row-{idx}")))
@@ -5295,17 +5439,32 @@ impl Workspace {
                                     .min_w_0()
                                     .child(
                                         div()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .child(sess.title.clone()),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .px_1()
+                                                    .rounded_sm()
+                                                    .bg(accent.opacity(0.18))
+                                                    .text_color(accent)
+                                                    .text_xs()
+                                                    .child(s_agent.display_name()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .child(sess.title.clone()),
+                                            ),
                                     )
                                     .child(
                                         div()
                                             .text_color(fg.opacity(0.55))
                                             .child(format!(
-                                                "{} · {pct}% ctx · {} turns",
-                                                sess.model, sess.turns
+                                                "{} · {pct}% ctx{cost_txt}",
+                                                sess.model
                                             )),
                                     ),
                             )
@@ -5316,14 +5475,21 @@ impl Workspace {
                                     .child(format_ago(sess.updated_unix_secs)),
                             )
                             .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.launch_agy_resume(Some(&conv_id), use_split, window, cx);
+                                ws.launch_agent_resume(
+                                    s_agent,
+                                    Some(&conv_id),
+                                    s_cwd.as_deref(),
+                                    use_split,
+                                    window,
+                                    cx,
+                                );
                             })),
                     );
                 }
 
                 div()
                     .id("agy-resume-modal")
-                    .w(max_w(520.0))
+                    .w(max_w(540.0))
                     .max_h(max_h(520.0))
                     .overflow_y_scroll()
                     .bg(bg.opacity(0.98))
@@ -5345,7 +5511,7 @@ impl Workspace {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(fg)
-                                    .child("Resume Antigravity (agy) Session"),
+                                    .child("Resume Agent Session (agy · Claude · OpenCode)"),
                             )
                             .child(
                                 div()
@@ -6248,7 +6414,11 @@ impl Render for Workspace {
                     ws.overlay = None;
                     ws.focus_active_pane(w, cx);
                 } else {
-                    cx.global_mut::<AppState>().agy_usage.refresh(None);
+                    {
+                        let tracker = &mut cx.global_mut::<AppState>().agy_usage;
+                        tracker.invalidate_throttle();
+                        tracker.refresh(None);
+                    }
                     ws.overlay = Some(OverlayMode::AgyResume {
                         query: String::new(),
                         split: false,

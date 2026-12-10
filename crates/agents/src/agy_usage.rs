@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use delphin_ipc::AgentKind;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -260,10 +261,13 @@ pub fn fetch_agy_quota() -> Result<AgyQuotaSnapshot, String> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgyConversationUsage {
+    pub agent: AgentKind,
     pub conversation_id: String,
     /// First user prompt snippet for quick session resume pickers.
     pub title: String,
     pub model: String,
+    /// Working directory of the session, if known.
+    pub cwd: Option<String>,
     /// Current context window size from the latest turn (`input_tokens + cache_read_tokens`).
     pub context_tokens: u64,
     /// Estimated context window limit for `model`.
@@ -274,7 +278,9 @@ pub struct AgyConversationUsage {
     pub total_cache_read: u64,
     /// Sum of output tokens across all turns.
     pub total_output: u64,
-    /// Number of model turns (`PLANNER_RESPONSE`).
+    /// Total cost in USD if reported (e.g. Claude Code / OpenCode).
+    pub cost_usd: Option<f64>,
+    /// Number of model turns.
     pub turns: u32,
     /// Tokens generated/ingested in the last 60 seconds (uncached input + output).
     pub recent_tokens_1m: u64,
@@ -316,6 +322,69 @@ pub struct AgyUsageSnapshot {
     pub rolling_5h_with_cache: u64,
     /// Uncached input + output tokens across all local `agy` conversations updated in the last 24 hours.
     pub rolling_24h_tokens: u64,
+    pub claude_active: Option<AgyConversationUsage>,
+    pub claude_recent: Vec<AgyConversationUsage>,
+    pub claude_rolling_5h: u64,
+    pub claude_rolling_24h: u64,
+    pub opencode_active: Option<AgyConversationUsage>,
+    pub opencode_recent: Vec<AgyConversationUsage>,
+    pub opencode_rolling_5h: u64,
+    pub opencode_rolling_24h: u64,
+}
+
+impl AgyUsageSnapshot {
+    pub fn active_for(&self, agent: AgentKind) -> Option<&AgyConversationUsage> {
+        match agent {
+            AgentKind::Agy => self.active.as_ref(),
+            AgentKind::Claude => self.claude_active.as_ref(),
+            AgentKind::Opencode => self.opencode_active.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn recent_for(&self, agent: AgentKind) -> &[AgyConversationUsage] {
+        match agent {
+            AgentKind::Agy => &self.recent,
+            AgentKind::Claude => &self.claude_recent,
+            AgentKind::Opencode => &self.opencode_recent,
+            _ => &[],
+        }
+    }
+
+    pub fn rolling_5h_for(&self, agent: AgentKind) -> u64 {
+        match agent {
+            AgentKind::Agy => self.rolling_5h_tokens,
+            AgentKind::Claude => self.claude_rolling_5h,
+            AgentKind::Opencode => self.opencode_rolling_5h,
+            _ => 0,
+        }
+    }
+
+    pub fn rolling_24h_for(&self, agent: AgentKind) -> u64 {
+        match agent {
+            AgentKind::Agy => self.rolling_24h_tokens,
+            AgentKind::Claude => self.claude_rolling_24h,
+            AgentKind::Opencode => self.opencode_rolling_24h,
+            _ => 0,
+        }
+    }
+
+    /// Return the best session to display for `preferred_agent` (or the most recently updated agent).
+    pub fn best_active(&self, preferred_agent: Option<AgentKind>) -> Option<&AgyConversationUsage> {
+        if let Some(a) = preferred_agent
+            && let Some(u) = self.active_for(a)
+        {
+            return Some(u);
+        }
+        [
+            self.active.as_ref(),
+            self.claude_active.as_ref(),
+            self.opencode_active.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|u| u.updated_unix_secs)
+    }
 }
 
 struct CachedTranscript {
@@ -326,17 +395,32 @@ struct CachedTranscript {
 
 pub struct AgyUsageTracker {
     brain_dirs: Vec<PathBuf>,
+    claude_dir: Option<PathBuf>,
+    opencode_db: Option<PathBuf>,
     cache: HashMap<String, CachedTranscript>,
+    claude_cache: HashMap<String, CachedTranscript>,
+    opencode_sessions: Vec<AgyConversationUsage>,
+    opencode_db_stamp: (u64, u64),
     snapshot: AgyUsageSnapshot,
     last_scan: Option<Instant>,
 }
 
 impl AgyUsageTracker {
     pub fn new(home: &Path) -> Self {
-        Self::with_brain_dirs(vec![
-            home.join(".gemini").join("antigravity-cli").join("brain"),
-            home.join(".gemini").join("antigravity").join("brain"),
-        ])
+        Self {
+            brain_dirs: vec![
+                home.join(".gemini").join("antigravity-cli").join("brain"),
+                home.join(".gemini").join("antigravity").join("brain"),
+            ],
+            claude_dir: Some(home.join(".claude").join("projects")),
+            opencode_db: Some(home.join(".local").join("share").join("opencode").join("opencode.db")),
+            cache: HashMap::new(),
+            claude_cache: HashMap::new(),
+            opencode_sessions: Vec::new(),
+            opencode_db_stamp: (0, 0),
+            snapshot: AgyUsageSnapshot::default(),
+            last_scan: None,
+        }
     }
 
     pub fn with_brain_dir(brain_dir: PathBuf) -> Self {
@@ -346,7 +430,12 @@ impl AgyUsageTracker {
     pub fn with_brain_dirs(brain_dirs: Vec<PathBuf>) -> Self {
         Self {
             brain_dirs,
+            claude_dir: None,
+            opencode_db: None,
             cache: HashMap::new(),
+            claude_cache: HashMap::new(),
+            opencode_sessions: Vec::new(),
+            opencode_db_stamp: (0, 0),
             snapshot: AgyUsageSnapshot::default(),
             last_scan: None,
         }
@@ -356,7 +445,12 @@ impl AgyUsageTracker {
         &self.snapshot
     }
 
-    /// Scan `brain_dirs` and incrementally parse only newly appended bytes of changed transcripts.
+    /// Force the next `refresh` call to bypass the 1.5s throttle.
+    pub fn invalidate_throttle(&mut self) {
+        self.last_scan = None;
+    }
+
+    /// Scan `agy`, Claude Code, and OpenCode local logs incrementally.
     /// Throttled to at most once every 1.5s unless `last_scan` is `None`.
     pub fn refresh(&mut self, preferred_session_id: Option<&str>) -> bool {
         if let Some(last) = self.last_scan
@@ -367,6 +461,21 @@ impl AgyUsageTracker {
         self.last_scan = Some(Instant::now());
 
         let now_secs = now_unix_secs();
+        let mut changed = self.refresh_agy(now_secs);
+        if self.refresh_claude(now_secs) {
+            changed = true;
+        }
+        if self.refresh_opencode(now_secs) {
+            changed = true;
+        }
+
+        if changed || self.snapshot.active.is_none() {
+            self.rebuild_snapshot(preferred_session_id, now_secs);
+        }
+        changed
+    }
+
+    fn refresh_agy(&mut self, now_secs: u64) -> bool {
         let mut changed = false;
 
         for brain_dir in &self.brain_dirs {
@@ -443,10 +552,131 @@ impl AgyUsageTracker {
             }
         }
 
-        if changed || self.snapshot.active.is_none() {
-            self.rebuild_snapshot(preferred_session_id, now_secs);
+        changed
+    }
+
+    fn refresh_claude(&mut self, now_secs: u64) -> bool {
+        let Some(ref projects_dir) = self.claude_dir else {
+            return false;
+        };
+        let Ok(proj_entries) = fs::read_dir(projects_dir) else {
+            return false;
+        };
+
+        let mut candidates: Vec<(u64, u64, String, PathBuf)> = Vec::new();
+        for proj in proj_entries.flatten() {
+            let Ok(files) = fs::read_dir(proj.path()) else {
+                continue;
+            };
+            for f in files.flatten() {
+                let path = f.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Ok(meta) = f.metadata() else {
+                    continue;
+                };
+                let mtime_secs = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if now_secs.saturating_sub(mtime_secs) > 7 * 86_400 {
+                    continue;
+                }
+                let Some(sid) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                candidates.push((mtime_secs, meta.len(), sid.to_string(), path));
+            }
+        }
+        candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+        candidates.truncate(8);
+
+        let mut changed = false;
+        for (mtime_secs, file_len, sid, path) in candidates {
+            if let Some(cached) = self.claude_cache.get_mut(&sid) {
+                if cached.file_len == file_len && cached.mtime_secs == mtime_secs {
+                    let still_hot = now_secs.saturating_sub(cached.mtime_secs) <= 5;
+                    if cached.usage.is_running && !still_hot {
+                        cached.usage.is_running = false;
+                        changed = true;
+                    }
+                    continue;
+                }
+                if file_len > cached.file_len
+                    && parse_claude_transcript_into(&path, cached.file_len, &mut cached.usage)
+                {
+                    cached.file_len = file_len;
+                    cached.mtime_secs = mtime_secs;
+                    cached.usage.updated_unix_secs = mtime_secs;
+                    cached.usage.is_running = now_secs.saturating_sub(mtime_secs) <= 5;
+                    changed = true;
+                    continue;
+                }
+            }
+
+            if let Some(mut usage) = parse_claude_transcript(&path, &sid, mtime_secs) {
+                usage.is_running = now_secs.saturating_sub(mtime_secs) <= 5;
+                self.claude_cache.insert(
+                    sid,
+                    CachedTranscript {
+                        file_len,
+                        mtime_secs,
+                        usage,
+                    },
+                );
+                changed = true;
+            }
         }
         changed
+    }
+
+    fn refresh_opencode(&mut self, now_secs: u64) -> bool {
+        let Some(ref db_path) = self.opencode_db else {
+            return false;
+        };
+        let Ok(db_meta) = fs::metadata(db_path) else {
+            return false;
+        };
+        let mut stamp_mtime = db_meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut stamp_len = db_meta.len();
+        let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+        if let Ok(wal_meta) = fs::metadata(&wal_path) {
+            let wm = wal_meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            stamp_mtime = stamp_mtime.max(wm);
+            stamp_len = stamp_len.wrapping_add(wal_meta.len());
+        }
+
+        if (stamp_mtime, stamp_len) == self.opencode_db_stamp {
+            let mut hot_changed = false;
+            for s in &mut self.opencode_sessions {
+                let still_hot = now_secs.saturating_sub(s.updated_unix_secs) <= 5;
+                if s.is_running && !still_hot {
+                    s.is_running = false;
+                    hot_changed = true;
+                }
+            }
+            return hot_changed;
+        }
+        self.opencode_db_stamp = (stamp_mtime, stamp_len);
+
+        if let Some(sessions) = query_opencode_sessions(db_path, now_secs) {
+            self.opencode_sessions = sessions;
+            return true;
+        }
+        false
     }
 
     fn rebuild_snapshot(&mut self, preferred_session_id: Option<&str>, now_secs: u64) {
@@ -474,21 +704,69 @@ impl AgyUsageTracker {
             .or_else(|| list.first().cloned());
 
         list.truncate(8);
-        // Prune stale cached transcripts beyond the top 8 to bound memory.
         if self.cache.len() > 8 {
             let keep: std::collections::HashSet<String> =
                 list.iter().map(|u| u.conversation_id.clone()).collect();
             self.cache.retain(|id, _| keep.contains(id));
             self.cache.shrink_to_fit();
         }
+
+        // Claude Code snapshot
+        let mut claude_recent: Vec<AgyConversationUsage> =
+            self.claude_cache.values().map(|c| c.usage.clone()).collect();
+        claude_recent.sort_by_key(|a| std::cmp::Reverse(a.updated_unix_secs));
+        let (claude_5h, claude_24h) = rolling_window_totals(&claude_recent, now_secs);
+        let claude_active = preferred_session_id
+            .and_then(|id| claude_recent.iter().find(|u| u.conversation_id == id).cloned())
+            .or_else(|| claude_recent.first().cloned());
+        claude_recent.truncate(8);
+        if self.claude_cache.len() > 8 {
+            let keep: std::collections::HashSet<String> =
+                claude_recent.iter().map(|u| u.conversation_id.clone()).collect();
+            self.claude_cache.retain(|id, _| keep.contains(id));
+            self.claude_cache.shrink_to_fit();
+        }
+
+        // OpenCode snapshot
+        let mut opencode_recent = self.opencode_sessions.clone();
+        opencode_recent.sort_by_key(|a| std::cmp::Reverse(a.updated_unix_secs));
+        let (oc_5h, oc_24h) = rolling_window_totals(&opencode_recent, now_secs);
+        let opencode_active = preferred_session_id
+            .and_then(|id| opencode_recent.iter().find(|u| u.conversation_id == id).cloned())
+            .or_else(|| opencode_recent.first().cloned());
+        opencode_recent.truncate(8);
+
         self.snapshot = AgyUsageSnapshot {
             active,
             recent: list,
             rolling_5h_tokens,
             rolling_5h_with_cache,
             rolling_24h_tokens,
+            claude_active,
+            claude_recent,
+            claude_rolling_5h: claude_5h,
+            claude_rolling_24h: claude_24h,
+            opencode_active,
+            opencode_recent,
+            opencode_rolling_5h: oc_5h,
+            opencode_rolling_24h: oc_24h,
         };
     }
+}
+
+fn rolling_window_totals(list: &[AgyConversationUsage], now_secs: u64) -> (u64, u64) {
+    let mut t5 = 0u64;
+    let mut t24 = 0u64;
+    for u in list {
+        let age = now_secs.saturating_sub(u.updated_unix_secs);
+        if age <= 5 * 3600 {
+            t5 += u.active_tokens();
+        }
+        if age <= 24 * 3600 {
+            t24 += u.active_tokens();
+        }
+    }
+    (t5, t24)
 }
 
 #[derive(Deserialize)]
@@ -535,14 +813,17 @@ pub fn parse_transcript(
 ) -> Option<AgyConversationUsage> {
     let short_id: String = conv_id.chars().take(8).collect();
     let mut usage = AgyConversationUsage {
+        agent: AgentKind::Agy,
         conversation_id: conv_id.to_string(),
         title: String::new(),
         model: String::new(),
+        cwd: None,
         context_tokens: 0,
         context_limit: 1_000_000,
         total_input: 0,
         total_cache_read: 0,
         total_output: 0,
+        cost_usd: None,
         turns: 0,
         recent_tokens_1m: 0,
         is_running: false,
@@ -640,13 +921,267 @@ fn parse_transcript_into(
 pub fn model_context_limit(model: &str) -> u64 {
     let m = model.to_ascii_lowercase();
     if m.contains("claude") {
-        200_000
+        if m.contains("5-5") || m.contains("5.5") || m.contains("1m") {
+            1_000_000
+        } else {
+            200_000
+        }
     } else if m.contains("gpt-5") || m.contains("o3") || m.contains("o4") {
         400_000
+    } else if m.contains("deepseek") {
+        128_000
     } else {
         // Gemini 2.5 / 3 / 4 family default 1M context window.
         1_000_000
     }
+}
+
+pub fn parse_claude_transcript(
+    path: &Path,
+    session_id: &str,
+    mtime_secs: u64,
+) -> Option<AgyConversationUsage> {
+    let short_id: String = session_id.chars().take(8).collect();
+    let mut usage = AgyConversationUsage {
+        agent: AgentKind::Claude,
+        conversation_id: session_id.to_string(),
+        title: String::new(),
+        model: String::new(),
+        cwd: None,
+        context_tokens: 0,
+        context_limit: 200_000,
+        total_input: 0,
+        total_cache_read: 0,
+        total_output: 0,
+        cost_usd: None,
+        turns: 0,
+        recent_tokens_1m: 0,
+        is_running: false,
+        updated_unix_secs: mtime_secs,
+    };
+
+    if !parse_claude_transcript_into(path, 0, &mut usage)
+        || (usage.turns == 0 && usage.cost_usd.is_none())
+    {
+        return None;
+    }
+
+    if usage.title.is_empty() {
+        usage.title = short_id;
+    }
+    if usage.model.is_empty() {
+        usage.model = "claude".to_string();
+    }
+    usage.context_limit = model_context_limit(&usage.model).max(usage.context_tokens);
+    Some(usage)
+}
+
+fn parse_claude_transcript_into(
+    path: &Path,
+    start_offset: u64,
+    usage: &mut AgyConversationUsage,
+) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    if start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_err() {
+        return false;
+    }
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let maybe = line.contains("\"assistant\"")
+            || line.contains("\"cost-state\"")
+            || (usage.title.is_empty() && (line.contains("\"user\"") || line.contains("\"lastPrompt\"")));
+        if !maybe {
+            line.clear();
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+            line.clear();
+            continue;
+        };
+        line.clear();
+        if line.capacity() > 64 * 1024 {
+            line.shrink_to(4096);
+        }
+
+        if usage.cwd.is_none()
+            && let Some(cwd) = val.get("cwd").and_then(|v| v.as_str())
+        {
+            usage.cwd = Some(cwd.to_string());
+        }
+
+        let row_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        match row_type {
+            "last-prompt" if usage.title.is_empty() => {
+                if let Some(lp) = val.get("lastPrompt").and_then(|v| v.as_str())
+                    && let Some(preview) = extract_user_prompt_preview(lp)
+                {
+                    usage.title = preview;
+                }
+            }
+            "user" if usage.title.is_empty() => {
+                if let Some(content) = val
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_str())
+                    && let Some(preview) = extract_user_prompt_preview(content)
+                {
+                    usage.title = preview;
+                }
+            }
+            "assistant" => {
+                let Some(msg) = val.get("message") else {
+                    continue;
+                };
+                if let Some(m) = msg.get("model").and_then(|v| v.as_str())
+                    && !m.is_empty()
+                {
+                    usage.model = m.to_string();
+                    usage.context_limit = model_context_limit(&usage.model);
+                }
+                if let Some(u) = msg.get("usage") {
+                    let inp = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let cache_create = u
+                        .get("cache_creation_input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let cache_read = u
+                        .get("cache_read_input_tokens")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let out = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+
+                    usage.context_tokens = inp + cache_create + cache_read;
+                    if usage.context_tokens > usage.context_limit {
+                        usage.context_limit = 1_000_000;
+                    }
+                    usage.total_input += inp + cache_create;
+                    usage.total_cache_read += cache_read;
+                    usage.total_output += out;
+                    usage.turns += 1;
+                }
+            }
+            "cost-state" => {
+                if let Some(cost) = val.get("totalCostUSD").and_then(|v| v.as_f64()) {
+                    usage.cost_usd = Some(cost);
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+#[derive(Deserialize)]
+struct OpencodeSessionRow {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    directory: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    cost: f64,
+    #[serde(default)]
+    tokens_input: u64,
+    #[serde(default)]
+    tokens_output: u64,
+    #[serde(default)]
+    tokens_cache_read: u64,
+    #[serde(default)]
+    time_updated: u64,
+    #[serde(default)]
+    time_busy: u64,
+}
+
+fn parse_opencode_model(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{')
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed)
+        && let Some(id) = val.get("id").and_then(|v| v.as_str())
+        && !id.is_empty()
+    {
+        return id.to_string();
+    }
+    if trimmed.is_empty() {
+        "opencode".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn query_opencode_sessions(db_path: &Path, now_secs: u64) -> Option<Vec<AgyConversationUsage>> {
+    for table in ["session_v2", "session"] {
+        let sql = format!(
+            "SELECT id, COALESCE(title, '') AS title, COALESCE(directory, '') AS directory, COALESCE(model, '') AS model, COALESCE(cost, 0) AS cost, tokens_input, tokens_output, tokens_cache_read, time_updated, COALESCE(time_busy, 0) AS time_busy FROM {table} ORDER BY time_updated DESC LIMIT 8;"
+        );
+        let Ok(out) = Command::new("sqlite3")
+            .arg("-readonly")
+            .arg("-json")
+            .arg(db_path)
+            .arg(&sql)
+            .output()
+        else {
+            continue;
+        };
+        if !out.status.success() {
+            continue;
+        }
+        let Ok(rows) = serde_json::from_slice::<Vec<OpencodeSessionRow>>(&out.stdout) else {
+            continue;
+        };
+        if rows.is_empty() && table == "session_v2" {
+            continue;
+        }
+        let list = rows
+            .into_iter()
+            .map(|r| {
+                let model = parse_opencode_model(&r.model);
+                let updated_secs = if r.time_updated > 1_000_000_000_000 {
+                    r.time_updated / 1000
+                } else {
+                    r.time_updated
+                };
+                let busy_secs = if r.time_busy > 1_000_000_000_000 {
+                    r.time_busy / 1000
+                } else {
+                    r.time_busy
+                };
+                let is_running = now_secs.saturating_sub(updated_secs.max(busy_secs)) <= 5;
+                let title = if r.title.trim().is_empty() {
+                    r.id.chars().take(10).collect()
+                } else {
+                    r.title
+                };
+                let context_limit = model_context_limit(&model);
+                // Estimate current context fill from latest input + cache_read capped to model window.
+                let context_tokens = (r.tokens_input + r.tokens_cache_read).min(context_limit);
+                AgyConversationUsage {
+                    agent: AgentKind::Opencode,
+                    conversation_id: r.id,
+                    title,
+                    model,
+                    cwd: (!r.directory.is_empty()).then_some(r.directory),
+                    context_tokens,
+                    context_limit,
+                    total_input: r.tokens_input,
+                    total_cache_read: r.tokens_cache_read,
+                    total_output: r.tokens_output,
+                    cost_usd: (r.cost > 0.0).then_some(r.cost),
+                    turns: 1,
+                    recent_tokens_1m: 0,
+                    is_running,
+                    updated_unix_secs: updated_secs,
+                }
+            })
+            .collect();
+        return Some(list);
+    }
+    None
 }
 
 /// Format token counts compactly (e.g. `842`, `12.4k`, `1.2M`).
@@ -773,5 +1308,45 @@ mod tests {
         assert_eq!(format_reset_countdown(5 * 60), "5m");
         assert_eq!(format_reset_countdown(2 * 3600 + 14 * 60), "2h 14m");
         assert_eq!(format_reset_countdown(6 * 86400 + 19 * 3600), "6d 19h");
+    }
+
+    #[test]
+    fn parses_claude_transcript_and_opencode_model() {
+        let tmp = std::env::temp_dir().join(format!(
+            "delphin-claude-usage-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let path = tmp.join("sess-123.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"type":"user","cwd":"/proj","message":{"role":"user","content":"fix opencode hooks"}}"#, "\n",
+                r#"{"type":"assistant","message":{"model":"claude-sonnet-5-5","usage":{"input_tokens":100,"cache_creation_input_tokens":400,"cache_read_input_tokens":49500,"output_tokens":250}}}"#, "\n",
+                r#"{"type":"cost-state","totalCostUSD":1.42}"#, "\n",
+            ),
+        )
+        .unwrap();
+
+        let u = parse_claude_transcript(&path, "sess-123", 1000).expect("should parse claude jsonl");
+        assert_eq!(u.agent, AgentKind::Claude);
+        assert_eq!(u.title, "fix opencode hooks");
+        assert_eq!(u.model, "claude-sonnet-5-5");
+        assert_eq!(u.cwd.as_deref(), Some("/proj"));
+        assert_eq!(u.context_tokens, 50_000);
+        assert_eq!(u.context_limit, 1_000_000);
+        assert_eq!(u.total_input, 500);
+        assert_eq!(u.total_cache_read, 49_500);
+        assert_eq!(u.total_output, 250);
+        assert!((u.cost_usd.unwrap() - 1.42).abs() < 0.001);
+
+        assert_eq!(
+            parse_opencode_model(r#"{"id":"deepseek-v4.1-flash-free","providerID":"opencode"}"#),
+            "deepseek-v4.1-flash-free"
+        );
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
