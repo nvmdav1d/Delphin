@@ -14,6 +14,16 @@ unsafe extern "C" {
         buffer: *mut libc::c_void,
         buffersize: libc::c_int,
     ) -> libc::c_int;
+    fn proc_listchildpids(
+        ppid: libc::pid_t,
+        buffer: *mut libc::c_void,
+        buffersize: libc::c_int,
+    ) -> libc::c_int;
+}
+
+fn is_shell_proc(name: &str) -> bool {
+    let trimmed = name.trim_start_matches('-').to_ascii_lowercase();
+    matches!(trimmed.as_str(), "fish" | "zsh" | "bash" | "sh" | "login")
 }
 
 /// Inspect the foreground process group of a PTY master fd and return its short process name
@@ -26,9 +36,31 @@ pub fn foreground_process_name(master_fd: RawFd) -> Option<String> {
     if pgid <= 0 {
         return None;
     }
-    process_name(pgid).or_else(|| {
+    let leader_name = process_name(pgid).or_else(|| {
         process_path(pgid).and_then(|p| p.rsplit('/').next().map(str::to_string))
-    })
+    });
+    if let Some(ref name) = leader_name
+        && !is_shell_proc(name)
+    {
+        return leader_name;
+    }
+    // Non-interactive `shell -l -c <cmd>` keeps tcgetpgrp on the shell; inspect group & children.
+    let pids = pgrp_pids(pgid);
+    for &pid in &pids {
+        if let Some(name) = process_name(pid)
+            && !is_shell_proc(&name)
+        {
+            return Some(name);
+        }
+    }
+    for pid in collect_descendant_pids(&pids, 24) {
+        if let Some(name) = process_name(pid)
+            && !is_shell_proc(&name)
+        {
+            return Some(name);
+        }
+    }
+    leader_name
 }
 
 /// Inspect the foreground process group of a PTY master fd and classify if it is a known agent.
@@ -41,7 +73,15 @@ pub fn detect_foreground_agent(master_fd: RawFd) -> Option<AgentKind> {
         return None;
     }
     let pids = pgrp_pids(pgid);
-    for pid in pids {
+    if let Some(kind) = classify_pid_list(&pids) {
+        return Some(kind);
+    }
+    let descendants = collect_descendant_pids(&pids, 32);
+    classify_pid_list(&descendants)
+}
+
+fn classify_pid_list(pids: &[libc::pid_t]) -> Option<AgentKind> {
+    for &pid in pids {
         let name = process_name(pid);
         let path = process_path(pid);
         let argv = process_argv(pid);
@@ -54,6 +94,46 @@ pub fn detect_foreground_agent(master_fd: RawFd) -> Option<AgentKind> {
         }
     }
     None
+}
+
+#[cfg(target_os = "macos")]
+fn child_pids(ppid: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut buf = [0i32; 32];
+    let bytes = unsafe {
+        proc_listchildpids(
+            ppid,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * std::mem::size_of::<i32>()) as libc::c_int,
+        )
+    };
+    if bytes <= 0 {
+        return Vec::new();
+    }
+    let count = (bytes as usize / std::mem::size_of::<i32>()).min(buf.len());
+    buf[..count].iter().copied().filter(|&p| p > 0).collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn child_pids(_ppid: libc::pid_t) -> Vec<libc::pid_t> {
+    Vec::new()
+}
+
+fn collect_descendant_pids(root_pids: &[libc::pid_t], limit: usize) -> Vec<libc::pid_t> {
+    let mut visited = Vec::with_capacity(limit);
+    let mut queue = std::collections::VecDeque::from(root_pids.to_vec());
+    while let Some(pid) = queue.pop_front() {
+        for child in child_pids(pid) {
+            if root_pids.contains(&child) || visited.contains(&child) {
+                continue;
+            }
+            visited.push(child);
+            if visited.len() >= limit {
+                return visited;
+            }
+            queue.push_back(child);
+        }
+    }
+    visited
 }
 
 #[cfg(target_os = "macos")]

@@ -2327,7 +2327,20 @@ impl Workspace {
         } else {
             self.open_tab_in_and_focus(cwd_path, Some(cmd), window, cx);
         }
+        self.register_active_pane_agent(agent, cx);
         cx.notify();
+    }
+
+    fn register_active_pane_agent(&self, agent: AgentKind, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let term = tab.active_pane.read(cx).terminal.read(cx);
+        let pane_id = term.pane_id.clone();
+        let cwd = term.cwd.clone();
+        cx.global_mut::<AppState>()
+            .agents
+            .register_launched(pane_id, agent, cwd);
     }
 
     fn launch_command_with_target(
@@ -2475,6 +2488,7 @@ impl Workspace {
                     AgentKind::Gemini => "gemini",
                 };
                 self.launch_command_with_target(bin.to_string(), target, window, cx);
+                self.register_active_pane_agent(kind, cx);
             }
             PaletteCommand::LaunchAgentContinue(kind) => {
                 let cmd = match kind {
@@ -2485,6 +2499,7 @@ impl Workspace {
                     AgentKind::Gemini => "gemini --resume",
                 };
                 self.launch_command_with_target(cmd.to_string(), target, window, cx);
+                self.register_active_pane_agent(kind, cx);
             }
         }
         cx.notify();

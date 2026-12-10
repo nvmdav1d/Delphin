@@ -92,6 +92,14 @@ impl AgentRegistry {
         self.sessions.remove(pane_id);
     }
 
+    /// Pre-register an agent session launched directly from Delphin UI (e.g. Resume modal or Launcher)
+    /// so the tab title and sidebar show the agent immediately before the first background poll.
+    pub fn register_launched(&mut self, pane_id: String, agent: AgentKind, cwd: Option<String>) {
+        self.sessions
+            .entry(pane_id.clone())
+            .or_insert_with(|| AgentSession::new(pane_id, agent, cwd));
+    }
+
     /// Poll a pane's PTY fd (Layer 1). Returns `true` if registry state changed.
     pub fn poll_pane(&mut self, pane_id: &str, raw_fd: RawFd, cwd: Option<String>) -> bool {
         match detect_foreground_agent(raw_fd) {
@@ -116,8 +124,16 @@ impl AgentRegistry {
                 });
                 if let Some(sess) = self.sessions.get_mut(pane_id) {
                     if !sess.hook_driven {
-                        self.sessions.remove(pane_id);
-                        return true;
+                        // Allow newly-launched agents a brief startup window before expiring.
+                        if sess.last_activity.elapsed() < Duration::from_secs(3) {
+                            return false;
+                        }
+                        sess.missed_polls = sess.missed_polls.saturating_add(1);
+                        if sess.missed_polls >= 3 || is_shell {
+                            self.sessions.remove(pane_id);
+                            return true;
+                        }
+                        return false;
                     }
                     if is_shell && sess.last_activity.elapsed() >= Duration::from_secs(3) {
                         sess.missed_polls = sess.missed_polls.saturating_add(1);
