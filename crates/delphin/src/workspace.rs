@@ -3035,7 +3035,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let bar_bg = bg.opacity(0.96);
-        let border = fg.opacity(0.14);
         let agents = &cx.global::<AppState>().agents;
 
         let mut tabs_row = div()
@@ -3167,8 +3166,8 @@ impl Workspace {
                         .id(gpui::SharedString::from(format!("tab-close-{}", tab.id)))
                         .px_1()
                         .rounded_sm()
-                        .text_color(fg.opacity(0.4))
-                        .hover(|s| s.bg(fg.opacity(0.18)).text_color(fg))
+                        .text_color(fg.opacity(if active { 0.55 } else { 0.28 }))
+                        .hover(|s| s.bg(fg.opacity(0.16)).text_color(fg))
                         .child("×")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -3244,8 +3243,8 @@ impl Workspace {
                 .rounded_md()
                 .cursor_pointer()
                 .text_xs()
-                .text_color(fg.opacity(0.78))
-                .hover(|s| s.bg(fg.opacity(0.14)).text_color(fg))
+                .text_color(fg.opacity(0.55))
+                .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(label)
         };
@@ -3309,7 +3308,7 @@ impl Workspace {
             .gap_1()
             .bg(bar_bg)
             .border_b_1()
-            .border_color(border)
+            .border_color(fg.opacity(0.08))
             .child(
                 div()
                     .flex()
@@ -3363,18 +3362,20 @@ impl Workspace {
                             } else if self.sidebar_open {
                                 accent
                             } else {
-                                fg.opacity(0.78)
+                                fg.opacity(0.58)
                             })
                             .bg(if self.sidebar_open {
-                                accent.opacity(0.18)
+                                accent.opacity(0.15)
                             } else {
                                 gpui::transparent_black()
                             })
-                            .hover(|s| s.bg(fg.opacity(0.14)).text_color(fg))
+                            .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                             .child(sidebar_label)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|ws, _, window, cx| {
-                                ws.open_widget_from_statusbar("agy_tokens".into(), window, cx);
+                                ws.focused_widget = None;
+                                ws.set_sidebar_open(!ws.sidebar_open, window, cx);
+                                cx.notify();
                             })),
                     )
                     .child(
@@ -3655,8 +3656,11 @@ impl Workspace {
         spinner_tick: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let border = fg.opacity(0.14);
-        let muted = fg.opacity(0.6);
+        let border = fg.opacity(0.08);
+        let card_bg = fg.opacity(0.04);
+        let card_hover = fg.opacity(0.08);
+        let muted = fg.opacity(0.55);
+        let section_hdr = fg.opacity(0.46);
         let (working_cnt, waiting_cnt, done_cnt) = counts;
 
         let focused_agy = self.focused_widget.as_deref() == Some("agy_tokens");
@@ -3694,8 +3698,8 @@ impl Workspace {
                         rows = rows.child(
                             div()
                                 .p_2()
-                                .rounded_md()
-                                .bg(fg.opacity(0.05))
+                                .rounded_lg()
+                                .bg(card_bg)
                                 .flex()
                                 .flex_col()
                                 .gap_1()
@@ -3721,9 +3725,9 @@ impl Workspace {
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(6.0))
+                                        .h(px(4.0))
                                         .rounded_full()
-                                        .bg(fg.opacity(0.14))
+                                        .bg(fg.opacity(0.10))
                                         .overflow_hidden()
                                         .child(
                                             div()
@@ -3760,7 +3764,8 @@ impl Workspace {
                 }
 
                 div()
-                    .p_3()
+                    .px_3()
+                    .py_2p5()
                     .border_b_1()
                     .border_color(border)
                     .flex()
@@ -3774,9 +3779,9 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(accent)
-                                    .child("5H SUBSCRIPTION LIMIT"),
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(section_hdr)
+                                    .child("5H LIMIT"),
                             )
                             .child(
                                 div()
@@ -3967,7 +3972,119 @@ impl Workspace {
                 )
             };
 
-            div()
+            let agy_compact_card = div()
+                .id("side-agy-overview-card")
+                .px_3()
+                .py_2p5()
+                .border_b_1()
+                .border_color(border)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(section_hdr)
+                                .child("USAGE & CONTEXT"),
+                        )
+                        .child(
+                            div()
+                                .id("side-agy-details-btn")
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(muted)
+                                .hover(|s| s.bg(card_hover).text_color(fg))
+                                .child("Details →")
+                                .on_click(cx.listener(|ws, _, window, cx| {
+                                    ws.focus_widget_in_sidebar("agy_tokens".into(), window, cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_2p5()
+                        .rounded_lg()
+                        .bg(card_bg)
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(fg.opacity(0.92))
+                                                .child(cur_agent.display_name()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(u.model.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if u.is_running { accent } else { muted })
+                                        .child(if u.is_running {
+                                            SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
+                                        } else {
+                                            "idle"
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(fg.opacity(0.10))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(ratio.max(0.02)))
+                                        .bg(bar_color),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("{pct:.0}% ctx"))
+                                .child(format!(
+                                    "{:.0}% cache · 5h {}",
+                                    u.cache_hit_percent(),
+                                    format_tokens(roll_5h)
+                                )),
+                        ),
+                );
+
+            let agy_full_card = div()
                 .p_3()
                 .border_b_1()
                 .border_color(border)
@@ -4016,9 +4133,9 @@ impl Workspace {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(7.0))
+                                .h(px(6.0))
                                 .rounded_full()
-                                .bg(fg.opacity(0.14))
+                                .bg(fg.opacity(0.12))
                                 .overflow_hidden()
                                 .child(
                                     div()
@@ -4060,16 +4177,26 @@ impl Workspace {
                         .child(metric_box("5h Burn", format_tokens(roll_5h)))
                         .child(metric_box("24h Burn", format_tokens(roll_24h))),
                 )
-                .child(recent_rows)
-        });
+                .child(recent_rows);
 
-        let mut list = div().flex().flex_col().gap_2().p_3().flex_1();
+            (agy_compact_card, agy_full_card)
+        });
+        let (agy_overview_card, agy_card) = match agy_card {
+            Some((compact, full)) => (Some(compact), Some(full)),
+            None => (None, None),
+        };
+
+        let mut list = div().flex().flex_col().gap_1p5().px_3().pb_3().flex_1();
         if sessions.is_empty() {
             list = list.child(
                 div()
+                    .px_2p5()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(card_bg)
                     .text_xs()
-                    .text_color(fg.opacity(0.55))
-                    .child("No active terminal agent panes.\nPress ⌘⇧A to launch agy, claude, codex, gemini, or opencode."),
+                    .text_color(muted)
+                    .child("No active agents · ⌘⇧A to launch"),
             );
         } else {
             for sess in sessions {
@@ -4102,16 +4229,14 @@ impl Workspace {
                 list = list.child(
                     div()
                         .id(gpui::SharedString::from(format!("agent-row-{pane_id}")))
-                        .p_2()
-                        .rounded_md()
+                        .px_2p5()
+                        .py_2()
+                        .rounded_lg()
                         .cursor_pointer()
-                        .bg(fg.opacity(0.06))
-                        .hover(|s| s.bg(fg.opacity(0.13)))
-                        .border_1()
-                        .border_color(if sess.state == AgentState::NeedsInput {
-                            dot_color.opacity(0.6)
-                        } else {
-                            border
+                        .bg(card_bg)
+                        .hover(|s| s.bg(card_hover))
+                        .when(sess.state == AgentState::NeedsInput, |el| {
+                            el.border_1().border_color(dot_color.opacity(0.55))
                         })
                         .flex()
                         .flex_col()
@@ -4327,15 +4452,15 @@ impl Workspace {
 
                 let bar = val.percent.map(|p| {
                     let h = if w.display_mode == WidgetDisplayMode::Progress {
-                        7.0
-                    } else {
                         5.0
+                    } else {
+                        4.0
                     };
                     div()
                         .w_full()
                         .h(px(h))
                         .rounded_full()
-                        .bg(fg.opacity(0.14))
+                        .bg(fg.opacity(0.10))
                         .overflow_hidden()
                         .child(div().h_full().w(gpui::relative(p.max(0.02))).bg(col))
                 });
@@ -4507,18 +4632,16 @@ impl Workspace {
                 Some(
                     div()
                         .id(gpui::SharedString::from(format!("side-w-{}", w.id)))
-                        .px_2()
+                        .px_2p5()
                         .py(if w.display_mode == WidgetDisplayMode::Chip {
-                            px(5.0)
+                            px(6.0)
                         } else {
                             px(8.0)
                         })
-                        .rounded_md()
+                        .rounded_lg()
                         .cursor_pointer()
-                        .bg(fg.opacity(0.05))
-                        .hover(|s| s.bg(fg.opacity(0.12)))
-                        .border_1()
-                        .border_color(border)
+                        .bg(card_bg)
+                        .hover(|s| s.bg(card_hover))
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.focus_widget_in_sidebar(click_id.clone(), window, cx);
                         }))
@@ -4530,9 +4653,8 @@ impl Workspace {
 
         let widgets_section = Some(
             div()
-                .p_3()
-                .border_b_1()
-                .border_color(border)
+                .px_3()
+                .py_2p5()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -4544,15 +4666,15 @@ impl Workspace {
                         .child(
                             div()
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(accent)
-                                .child("WIDGETS & PANELS"),
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(section_hdr)
+                                .child("WIDGETS"),
                         )
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_1p5()
                                 .child(
                                     div()
                                         .id("new-panel-sidebar-btn")
@@ -4560,8 +4682,8 @@ impl Workspace {
                                         .py_0p5()
                                         .rounded_sm()
                                         .cursor_pointer()
-                                        .bg(accent.opacity(0.2))
-                                        .hover(|s| s.bg(accent.opacity(0.32)))
+                                        .bg(accent.opacity(0.15))
+                                        .hover(|s| s.bg(accent.opacity(0.28)))
                                         .text_xs()
                                         .text_color(accent)
                                         .child("+ New")
@@ -4572,10 +4694,13 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("customize-widgets-btn")
+                                        .px_1()
+                                        .py_0p5()
+                                        .rounded_sm()
                                         .cursor_pointer()
                                         .text_xs()
                                         .text_color(muted)
-                                        .hover(|s| s.text_color(fg))
+                                        .hover(|s| s.bg(card_hover).text_color(fg))
                                         .child("Edit")
                                         .on_click(cx.listener(|ws, _, window, cx| {
                                             ws.overlay =
@@ -4589,29 +4714,37 @@ impl Workspace {
                 .when(sidebar_widgets.is_empty(), |el| {
                     el.child(
                         div()
+                            .px_2p5()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(card_bg)
                             .text_xs()
                             .text_color(muted)
-                            .child("Click + New to create a custom widget or live log panel."),
+                            .child("Click + New to add a widget or log panel."),
                     )
                 })
                 .children(sidebar_widgets),
         );
 
-        let summary_text = format!("{working_cnt} working · {waiting_cnt} waiting · {done_cnt} done");
+        let summary_text = if sessions.is_empty() {
+            String::new()
+        } else {
+            format!("{working_cnt} working · {waiting_cnt} waiting · {done_cnt} done")
+        };
         let jump_btn = (waiting_cnt > 0).then(|| {
             let warn = state_color(AgentState::NeedsInput);
             div()
                 .id("jump-waiting-agent-btn")
                 .mx_3()
-                .mt_2()
+                .mb_2()
                 .px_2p5()
                 .py_1()
-                .rounded_md()
+                .rounded_lg()
                 .cursor_pointer()
-                .bg(warn.opacity(0.2))
+                .bg(warn.opacity(0.16))
                 .border_1()
-                .border_color(warn)
-                .hover(|s| s.bg(warn.opacity(0.32)))
+                .border_color(warn.opacity(0.6))
+                .hover(|s| s.bg(warn.opacity(0.26)))
                 .text_xs()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(warn)
@@ -4620,6 +4753,51 @@ impl Workspace {
                     ws.jump_next_waiting_agent(cx);
                 }))
         });
+
+        let agents_header = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(section_hdr)
+                            .child("AGENTS"),
+                    )
+                    .child(
+                        div()
+                            .id("launch-agent-sidebar")
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .bg(accent.opacity(0.15))
+                            .hover(|s| s.bg(accent.opacity(0.28)))
+                            .text_xs()
+                            .text_color(accent)
+                            .child("+ Launch")
+                            .on_click(cx.listener(|ws, _, window, cx| {
+                                ws.overlay = Some(OverlayMode::AgentLauncher {
+                                    target: LaunchTarget::NewTab,
+                                    selected: 0,
+                                });
+                                window.focus(&ws.focus_handle, cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(!summary_text.is_empty(), |el| {
+                el.child(div().text_xs().text_color(muted).child(summary_text))
+            });
 
         let sidebar_w = self.sidebar_width_px();
         let on_left = self.config.window.sidebar_position == SidebarPosition::Left;
@@ -4630,63 +4808,19 @@ impl Workspace {
             .h_full()
             .min_h_0()
             .overflow_y_scroll()
-            .bg(bg.opacity(0.97))
+            .bg(bg.opacity(0.98))
             .when(on_left, |el| el.border_r_1())
             .when(!on_left, |el| el.border_l_1())
             .border_color(border)
             .flex()
             .flex_col()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .children(quota_card)
-            .children(agy_card)
-            .children(widgets_section)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(accent)
-                                    .child("AGENTS"),
-                            )
-                            .child(
-                                div()
-                                    .id("launch-agent-sidebar")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .bg(accent.opacity(0.2))
-                                    .hover(|s| s.bg(accent.opacity(0.32)))
-                                    .text_xs()
-                                    .text_color(fg)
-                                    .child("+ Launch")
-                                    .on_click(cx.listener(|ws, _, window, cx| {
-                                        ws.overlay = Some(OverlayMode::AgentLauncher {
-                                            target: LaunchTarget::NewTab,
-                                            selected: 0,
-                                        });
-                                        window.focus(&ws.focus_handle, cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(muted).child(summary_text)),
-            )
+            .child(agents_header)
             .children(jump_btn)
-            .child(list)
+            .child(div().border_b_1().border_color(border).child(list))
+            .children(quota_card)
+            .children(agy_overview_card)
+            .children(widgets_section)
             .with_animation(
                 gpui::SharedString::from(format!("sidebar-anim-{}", self.sidebar_anim_gen)),
                 Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
