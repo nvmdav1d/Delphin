@@ -45,27 +45,34 @@ unsafe fn extract_pasteboard_dir(pboard: &NSPasteboard) -> Option<PathBuf> {
 
     // 2. Legacy `NSFilenamesPboardType` array (sent by Finder when multiple items or older APIs).
     let filenames_type = NSString::from_str("NSFilenamesPboardType");
-    if let Some(obj) = pboard.propertyListForType(&filenames_type) {
-        let arr: &NSArray<NSString> = unsafe { &*(Retained::as_ptr(&obj).cast()) };
-        if !arr.is_empty() {
-            let first = arr.objectAtIndex(0);
-            if let Some(dir) = normalize_finder_dir(&first.to_string()) {
-                return Some(dir);
-            }
+    if let Some(obj) = pboard.propertyListForType(&filenames_type)
+        && let Some(arr) = obj.downcast_ref::<NSArray>()
+        && !arr.is_empty()
+    {
+        let first = arr.objectAtIndex(0);
+        if let Some(first_str) = first.downcast_ref::<NSString>()
+            && let Some(dir) = normalize_finder_dir(&first_str.to_string())
+        {
+            return Some(dir);
         }
     }
 
     // 3. Plain path or file:// string fallback.
     if let Some(text) = pboard.stringForType(unsafe { NSPasteboardTypeString }) {
         let s = text.to_string();
-        if let Some(url_path) = s.strip_prefix("file://")
-            && let Some(url) = NSURL::URLWithString(&NSString::from_str(&format!("file://{url_path}")))
-            && let Some(path) = url.path()
-        {
-            return normalize_finder_dir(&path.to_string());
+        let trimmed = s.trim();
+        if let Some(url_path) = trimmed.strip_prefix("file://") {
+            if let Some(url) = NSURL::URLWithString(&NSString::from_str(trimmed))
+                && let Some(path) = url.path()
+            {
+                return normalize_finder_dir(&path.to_string());
+            }
+            if url_path.starts_with('/') {
+                return normalize_finder_dir(url_path);
+            }
         }
-        if s.starts_with('/') {
-            return normalize_finder_dir(&s);
+        if trimmed.starts_with('/') {
+            return normalize_finder_dir(trimmed);
         }
     }
 

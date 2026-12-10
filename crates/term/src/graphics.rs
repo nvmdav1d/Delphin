@@ -1,6 +1,6 @@
 //! Embedded image & animated GIF support (iTerm2 OSC 1337, Kitty APC G, and local image loading).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
@@ -104,7 +104,7 @@ pub fn next_frame_wait_at(
     for &delay in frame_delays_ms {
         acc += delay;
         if elapsed_ms < acc {
-            let rem = (acc - elapsed_ms).clamp(16, 250);
+            let rem = (acc - elapsed_ms).clamp(16, 2000);
             return Some(Duration::from_millis(rem));
         }
     }
@@ -134,13 +134,12 @@ pub fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
         return Some(ImageFormat::Ico);
     }
-    let trimmed = bytes
+    let trimmed_start = bytes
         .iter()
-        .copied()
-        .skip_while(|b| b.is_ascii_whitespace())
-        .take(32)
-        .collect::<Vec<u8>>();
-    if trimmed.starts_with(b"<svg") || trimmed.starts_with(b"<?xml") {
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    let head = &bytes[trimmed_start..];
+    if head.starts_with(b"<svg") || head.starts_with(b"<?xml") {
         return Some(ImageFormat::Svg);
     }
     None
@@ -219,6 +218,10 @@ pub fn load_image_from_path(
     decode_encoded_image(&bytes, svg_renderer)
 }
 
+const MAX_IMAGE_DIM: u32 = 16_384;
+const MAX_KITTY_PAYLOAD_BYTES: usize = 32 * 1024 * 1024;
+const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Convert raw RGB (`f=24`) or RGBA (`f=32`) pixel buffers to a BGRA `RenderImage`.
 pub fn decode_raw_rgba_or_rgb(
     bytes: &[u8],
@@ -226,13 +229,20 @@ pub fn decode_raw_rgba_or_rgb(
     height: u32,
     is_rgba: bool,
 ) -> Result<Arc<RenderImage>> {
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return Err(anyhow!("invalid raw image dimensions {width}x{height}"));
     }
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .ok_or_else(|| anyhow!("image dimensions overflow"))?;
-    let expected = pixel_count * if is_rgba { 4 } else { 3 };
+    let bpp = if is_rgba { 4 } else { 3 };
+    let expected = pixel_count
+        .checked_mul(bpp)
+        .ok_or_else(|| anyhow!("image byte size overflow"))?;
+    let bgra_bytes = pixel_count
+        .checked_mul(4)
+        .filter(|&n| n <= MAX_DECODED_IMAGE_BYTES)
+        .ok_or_else(|| anyhow!("raw image exceeds maximum size"))?;
     if bytes.len() < expected {
         return Err(anyhow!(
             "truncated raw image payload: expected {expected} bytes, got {}",
@@ -240,7 +250,7 @@ pub fn decode_raw_rgba_or_rgb(
         ));
     }
 
-    let mut bgra = Vec::with_capacity(pixel_count * 4);
+    let mut bgra = Vec::with_capacity(bgra_bytes);
     if is_rgba {
         for px in bytes[..expected].as_chunks::<4>().0 {
             bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
@@ -291,15 +301,23 @@ pub fn resolve_iterm2_dimensions(
             return None;
         }
         if let Some(px_str) = s.strip_suffix("px") {
-            return px_str.parse::<f32>().ok().map(|p| (p / cell_px).max(1.0));
+            return px_str
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|p| (p / cell_px).max(1.0));
         }
         if let Some(pct_str) = s.strip_suffix('%') {
             return pct_str
                 .parse::<f32>()
                 .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
                 .map(|pct| (axis_cells as f32 * (pct / 100.0)).max(1.0));
         }
-        s.parse::<f32>().ok().map(|c| c.max(1.0))
+        s.parse::<f32>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|c| c.max(1.0))
     };
 
     let w_req = parse_spec(params.get("width").map(String::as_str), term_cols, cw);
@@ -368,6 +386,7 @@ pub struct KittyAssembler {
     pending_params: Option<HashMap<String, String>>,
     pending_payload: Vec<u8>,
     stored_images: HashMap<u32, Arc<RenderImage>>,
+    stored_order: VecDeque<u32>,
     next_synthetic_id: u32,
 }
 
@@ -377,6 +396,7 @@ impl KittyAssembler {
             pending_params: None,
             pending_payload: Vec::new(),
             stored_images: HashMap::new(),
+            stored_order: VecDeque::new(),
             next_synthetic_id: 1,
         }
     }
@@ -390,14 +410,28 @@ impl KittyAssembler {
         let is_more = params.get("m").is_some_and(|v| v == "1");
         if self.pending_params.is_none() {
             if is_more {
+                if payload.len() > MAX_KITTY_PAYLOAD_BYTES {
+                    return Err(anyhow!("kitty chunked payload exceeds max size"));
+                }
                 self.pending_params = Some(params);
-                self.pending_payload.clear();
-                self.pending_payload.extend_from_slice(&payload);
+                self.pending_payload = payload;
                 return Ok(None);
             }
             return self.finish_command(params, payload, svg_renderer);
         }
 
+        // Control commands (query/delete) shouldn't be swallowed into a pending chunk stream.
+        if let Some(act) = params.get("a").map(String::as_str)
+            && matches!(act, "q" | "d")
+        {
+            return self.finish_command(params, payload, svg_renderer);
+        }
+
+        if self.pending_payload.len().saturating_add(payload.len()) > MAX_KITTY_PAYLOAD_BYTES {
+            self.pending_params = None;
+            self.pending_payload = Vec::new();
+            return Err(anyhow!("kitty chunked payload exceeds max size"));
+        }
         self.pending_payload.extend_from_slice(&payload);
         if is_more {
             return Ok(None);
@@ -438,11 +472,13 @@ impl KittyAssembler {
                     "i" | "I" => {
                         if let Some(target_id) = id {
                             self.stored_images.remove(&target_id);
+                            self.stored_order.retain(|&eid| eid != target_id);
                             return Ok(Some(KittyAction::DeleteById(target_id)));
                         }
                     }
                     _ => {
                         self.stored_images.clear();
+                        self.stored_order.clear();
                         return Ok(Some(KittyAction::DeleteAll));
                     }
                 }
@@ -464,7 +500,7 @@ impl KittyAssembler {
                     cols,
                     rows,
                     move_cursor,
-                    query_response: None,
+                    query_response,
                 }));
             }
             _ => {}
@@ -494,10 +530,20 @@ impl KittyAssembler {
             self.next_synthetic_id = self.next_synthetic_id.wrapping_add(1).max(1);
             sid
         });
-        if self.stored_images.len() > 64 {
-            self.stored_images.clear();
+        if self.stored_images.contains_key(&store_id) {
+            self.stored_order.retain(|&eid| eid != store_id);
+        } else {
+            while self.stored_images.len() >= 64 {
+                if let Some(evicted_id) = self.stored_order.pop_front() {
+                    self.stored_images.remove(&evicted_id);
+                } else {
+                    self.stored_images.clear();
+                    break;
+                }
+            }
         }
         self.stored_images.insert(store_id, image.clone());
+        self.stored_order.push_back(store_id);
 
         if action == "t" {
             return Ok(query_response.map(KittyAction::QueryOk));
@@ -517,17 +563,37 @@ impl KittyAssembler {
     }
 }
 
+fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
+    let meta = std::fs::metadata(path).with_context(|| format!("stat kitty file {}", path.display()))?;
+    if meta.len() > MAX_DECODED_IMAGE_BYTES as u64 {
+        return Err(anyhow!(
+            "kitty image file {} exceeds maximum size ({} bytes)",
+            path.display(),
+            meta.len()
+        ));
+    }
+    std::fs::read(path).with_context(|| format!("reading kitty file {}", path.display()))
+}
+
 fn decode_kitty_payload(params: &HashMap<String, String>, payload_b64: &[u8]) -> Result<Vec<u8>> {
-    let cleaned: Vec<u8> = payload_b64
-        .iter()
-        .copied()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    let raw = if cleaned.is_empty() {
+    let raw = if payload_b64.is_empty() {
         Vec::new()
+    } else if payload_b64.iter().any(|b| b.is_ascii_whitespace()) {
+        let cleaned: Vec<u8> = payload_b64
+            .iter()
+            .copied()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        if cleaned.is_empty() {
+            Vec::new()
+        } else {
+            base64::engine::general_purpose::STANDARD
+                .decode(&cleaned)
+                .context("base64-decoding kitty graphics payload")?
+        }
     } else {
         base64::engine::general_purpose::STANDARD
-            .decode(&cleaned)
+            .decode(payload_b64)
             .context("base64-decoding kitty graphics payload")?
     };
 
@@ -536,25 +602,28 @@ fn decode_kitty_payload(params: &HashMap<String, String>, payload_b64: &[u8]) ->
         "d" => raw,
         "f" => {
             let path_str = String::from_utf8(raw).context("kitty file path is not UTF-8")?;
-            std::fs::read(path_str.trim()).with_context(|| format!("reading kitty file {path_str}"))?
+            read_bounded_file(Path::new(path_str.trim()))?
         }
         "t" => {
             let path_str = String::from_utf8(raw).context("kitty temp path is not UTF-8")?;
             let path = Path::new(path_str.trim());
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("reading kitty temp file {}", path.display()))?;
+            let bytes = read_bounded_file(path);
             let _ = std::fs::remove_file(path);
-            bytes
+            bytes?
         }
         other => return Err(anyhow!("unsupported kitty transmission medium t={other}")),
     };
 
     if params.get("o").map(String::as_str) == Some("z") {
-        let mut decoder = ZlibDecoder::new(&data[..]);
+        let decoder = ZlibDecoder::new(&data[..]);
         let mut out = Vec::new();
         decoder
+            .take((MAX_DECODED_IMAGE_BYTES + 1) as u64)
             .read_to_end(&mut out)
             .context("zlib-decompressing kitty graphics payload")?;
+        if out.len() > MAX_DECODED_IMAGE_BYTES {
+            return Err(anyhow!("decompressed kitty graphics payload exceeds maximum size"));
+        }
         Ok(out)
     } else {
         Ok(data)

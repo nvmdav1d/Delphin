@@ -29,6 +29,8 @@ pub fn parse_hook_payload(
         .unwrap_or(Value::Null);
 
     let raw_event = event_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| str_field(&val, &["hook_event_name", "event", "type"]))
         .unwrap_or_default();
@@ -47,7 +49,8 @@ pub fn parse_hook_payload(
         ],
     );
     let cwd = str_field(&val, &["cwd", "working_directory", "directory"]);
-    let message = str_field(&val, &["message", "last-assistant-message", "title", "reason"]);
+    let message = str_field(&val, &["message", "last-assistant-message", "title", "reason"])
+        .map(|m| truncate_chars(&m, 512));
     let tool_name = str_field(&val, &["tool_name", "tool", "toolName"]);
 
     Some(ParsedHook {
@@ -66,9 +69,8 @@ fn map_event(agent: AgentKind, raw: &str) -> Option<AgentHookEvent> {
         AgentKind::Claude => match lower.as_str() {
             "sessionstart" | "session_start" => Some(AgentHookEvent::SessionStart),
             "sessionend" | "session_end" => Some(AgentHookEvent::SessionEnd),
-            "userpromptsubmit" | "pretooluse" | "posttooluse" | "working" => {
-                Some(AgentHookEvent::Working)
-            }
+            "userpromptsubmit" | "pretooluse" | "posttooluse" | "posttoolusefailure"
+            | "subagentstart" | "working" => Some(AgentHookEvent::Working),
             "notification" | "permissionrequest" | "needs_input" => {
                 Some(AgentHookEvent::NeedsInput)
             }
@@ -92,12 +94,12 @@ fn map_event(agent: AgentKind, raw: &str) -> Option<AgentHookEvent> {
             | "tool.execute.after"
             | "working" => Some(AgentHookEvent::Working),
             "session.created" | "session_start" => Some(AgentHookEvent::SessionStart),
+            "session.deleted" | "session_end" => Some(AgentHookEvent::SessionEnd),
             _ => None,
         },
         AgentKind::Agy | AgentKind::Gemini => match lower.as_str() {
-            "pretooluse" | "posttooluse" | "beforeagent" | "userpromptsubmit" | "working" => {
-                Some(AgentHookEvent::Working)
-            }
+            "pretooluse" | "posttooluse" | "posttoolusefailure" | "beforeagent"
+            | "userpromptsubmit" | "working" => Some(AgentHookEvent::Working),
             "permission" | "permissionrequest" | "notification" | "needs_input" => {
                 Some(AgentHookEvent::NeedsInput)
             }
@@ -111,11 +113,21 @@ fn map_event(agent: AgentKind, raw: &str) -> Option<AgentHookEvent> {
 
 fn str_field(val: &Value, keys: &[&str]) -> Option<String> {
     for &k in keys {
-        if let Some(s) = val.get(k).and_then(Value::as_str)
-            && !s.is_empty()
-        {
-            return Some(s.to_string());
+        if let Some(s) = val.get(k).and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
     }
     None
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let mut out: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
 }

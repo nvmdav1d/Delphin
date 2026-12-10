@@ -501,12 +501,17 @@ impl PaneNode {
                     .as_deref()
                     .map(|p| format_cwd_label(p, cached_home()))
                     .unwrap_or_else(|| term.title.clone());
+                let is_light = fg.l < 0.5;
                 let agent_badge = agent_map.get(&pane_id).map(|sess| {
-                    let dot_color = match sess.state {
-                        AgentState::Detected => delphin_term::hex(0x94e2d5),
-                        AgentState::Working => delphin_term::hex(0x89b4fa),
-                        AgentState::NeedsInput => delphin_term::hex(0xfab387),
-                        AgentState::Done => delphin_term::hex(0xa6e3a1),
+                    let dot_color = match (sess.state, is_light) {
+                        (AgentState::Detected, true) => delphin_term::hex(0x179299),
+                        (AgentState::Detected, false) => delphin_term::hex(0x94e2d5),
+                        (AgentState::Working, true) => delphin_term::hex(0x1e66f5),
+                        (AgentState::Working, false) => delphin_term::hex(0x89b4fa),
+                        (AgentState::NeedsInput, true) => delphin_term::hex(0xdf8e1d),
+                        (AgentState::NeedsInput, false) => delphin_term::hex(0xfab387),
+                        (AgentState::Done, true) => delphin_term::hex(0x40a02b),
+                        (AgentState::Done, false) => delphin_term::hex(0xa6e3a1),
                     };
                     let mut text = match sess.state {
                         AgentState::Working => format!("{spinner_char} {}", sess.agent.display_name()),
@@ -516,10 +521,15 @@ impl PaneNode {
                         text.push_str(&format!(" · {tool}"));
                     }
                     div()
+                        .flex_shrink_0()
+                        .max_w(px(150.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .px_1p5()
                         .py_0p5()
                         .rounded_sm()
-                        .bg(dot_color.opacity(0.18))
+                        .bg(dot_color.opacity(if is_light { 0.14 } else { 0.18 }))
                         .text_xs()
                         .text_color(dot_color)
                         .child(text)
@@ -531,6 +541,7 @@ impl PaneNode {
                         .flex_shrink_0()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .h(px(24.0))
                         .px_2p5()
                         .bg(if is_active {
@@ -546,42 +557,52 @@ impl PaneNode {
                         })
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap_1p5()
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .w(px(6.0))
                                         .h(px(6.0))
                                         .rounded_full()
-                                        .bg(if is_active { accent } else { fg.opacity(0.22) }),
+                                        .bg(if is_active { accent } else { fg.opacity(0.25) }),
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .text_xs()
                                         .font_weight(if is_active {
                                             gpui::FontWeight::MEDIUM
                                         } else {
                                             gpui::FontWeight::NORMAL
                                         })
-                                        .text_color(if is_active { fg } else { fg.opacity(0.48) })
+                                        .text_color(if is_active { fg } else { fg.opacity(0.62) })
                                         .child(pane_label),
                                 )
                                 .children(agent_badge),
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_1()
                                 .child(
                                     div()
                                         .id(gpui::SharedString::from(format!("ph-sv-{pane_id}")))
-                                        .px_1()
+                                        .px_1p5()
+                                        .py_0p5()
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .text_xs()
-                                        .text_color(fg.opacity(0.55))
+                                        .text_color(fg.opacity(0.65))
                                         .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                                         .child("◫")
                                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -597,11 +618,12 @@ impl PaneNode {
                                 .child(
                                     div()
                                         .id(gpui::SharedString::from(format!("ph-sh-{pane_id}")))
-                                        .px_1()
+                                        .px_1p5()
+                                        .py_0p5()
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .text_xs()
-                                        .text_color(fg.opacity(0.55))
+                                        .text_color(fg.opacity(0.65))
                                         .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                                         .child("⬓")
                                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -617,11 +639,12 @@ impl PaneNode {
                                 .child(
                                     div()
                                         .id(gpui::SharedString::from(format!("ph-x-{pane_id}")))
-                                        .px_1()
+                                        .px_1p5()
+                                        .py_0p5()
                                         .rounded_sm()
                                         .cursor_pointer()
                                         .text_xs()
-                                        .text_color(fg.opacity(0.55))
+                                        .text_color(fg.opacity(0.65))
                                         .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                                         .child("×")
                                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -632,11 +655,12 @@ impl PaneNode {
                         )
                 });
 
+                let dim_base = if is_light { gpui::white() } else { gpui::black() };
                 let dim_overlay = (is_split && !is_active && inactive_dim > 0.005).then(|| {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(gpui::black().opacity(inactive_dim.clamp(0.0, 0.55)))
+                        .bg(dim_base.opacity(inactive_dim.clamp(0.0, 0.55)))
                 });
 
                 div()
@@ -648,11 +672,11 @@ impl PaneNode {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .when(is_split, |el| {
-                        el.border_1().border_color(if is_active {
-                            accent.opacity(0.5)
+                    .when(is_split && !show_headers, |el| {
+                        el.border_t_2().border_color(if is_active {
+                            accent.opacity(0.75)
                         } else {
-                            fg.opacity(0.09)
+                            gpui::transparent_black()
                         })
                     })
                     .on_mouse_down(

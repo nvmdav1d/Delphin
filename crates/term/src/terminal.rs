@@ -6,6 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
@@ -15,6 +16,7 @@ use alacritty_terminal::index::{Column, Line, Point as TermPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::Term;
+use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::Processor;
 use anyhow::Result;
 use gpui::{Context, EventEmitter, RenderImage, SvgRenderer};
@@ -57,6 +59,7 @@ pub struct Terminal {
     pub raw_fd: RawFd,
     pub child_pid: u32,
     pub title: String,
+    default_title: String,
     pub cwd: Option<String>,
     pub exited: bool,
     pub last_output_at: Instant,
@@ -66,10 +69,11 @@ pub struct Terminal {
     command_started_at: Option<Instant>,
     cmd_exec_pos: Option<(usize, i32)>,
     last_cmd_range: Option<((usize, i32), (usize, i32))>,
-    marks: Vec<i32>,
+    marks: Vec<usize>,
     replay_frames: VecDeque<String>,
     last_replay_capture: Instant,
     last_replay_hash: u64,
+    cached_display_offset: AtomicUsize,
     pub cols: usize,
     pub rows: usize,
     pub cell_width: u16,
@@ -90,9 +94,20 @@ impl Terminal {
         let rx = spawned.rx;
 
         cx.spawn(async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
+            let mut batch = Vec::with_capacity(16);
+            while let Ok(first) = rx.recv().await {
+                batch.clear();
+                batch.push(first);
+                while batch.len() < 128 {
+                    match rx.try_recv() {
+                        Ok(ev) => batch.push(ev),
+                        Err(_) => break,
+                    }
+                }
                 let Ok(()) = this.update(cx, |term, cx| {
-                    term.handle_event(event, cx);
+                    for event in batch.drain(..) {
+                        term.handle_event(event, cx);
+                    }
                 }) else {
                     break;
                 };
@@ -100,13 +115,21 @@ impl Terminal {
         })
         .detach();
 
+        let default_title = Path::new(&opts.shell)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("fish")
+            .to_string();
+
         Ok(Self {
             pane_id: opts.pane_id,
             term: spawned.term,
             sender: spawned.sender,
             raw_fd: spawned.raw_fd,
             child_pid: spawned.child_pid,
-            title: "fish".to_string(),
+            title: default_title.clone(),
+            default_title,
             cwd: opts
                 .working_directory
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -122,6 +145,7 @@ impl Terminal {
             replay_frames: VecDeque::new(),
             last_replay_capture: Instant::now() - Duration::from_secs(2),
             last_replay_hash: 0,
+            cached_display_offset: AtomicUsize::new(0),
             cols: opts.size.num_cols as usize,
             rows: opts.size.num_lines as usize,
             cell_width: opts.size.cell_width,
@@ -139,9 +163,6 @@ impl Terminal {
         match event {
             TermEvent::Wakeup => {
                 self.last_output_at = Instant::now();
-                if self.last_replay_capture.elapsed() >= Duration::from_secs(1) {
-                    self.capture_replay_frame();
-                }
                 if !self.wakeup_pending {
                     self.wakeup_pending = true;
                     // Micro-coalesce PTY bursts (4ms for interactive typing so fish/zsh
@@ -158,6 +179,9 @@ impl Terminal {
                             if term.wakeup_pending {
                                 term.wakeup_pending = false;
                                 term.last_wakeup_notify = Instant::now();
+                                if term.last_replay_capture.elapsed() >= Duration::from_secs(1) {
+                                    term.capture_replay_frame();
+                                }
                                 cx.emit(TerminalNotification::OutputActivity);
                                 cx.notify();
                             }
@@ -174,8 +198,8 @@ impl Terminal {
                 }
             }
             TermEvent::ResetTitle => {
-                if self.title != "fish" {
-                    self.title = "fish".to_string();
+                if self.title != self.default_title {
+                    self.title = self.default_title.clone();
                     cx.emit(TerminalNotification::TitleChanged(self.title.clone()));
                     cx.notify();
                 }
@@ -364,8 +388,13 @@ impl Terminal {
                 + guard.grid().cursor.point.line.0.max(0) as usize;
             if move_cursor && height_rows > 1 {
                 let mut parser: Processor = Processor::new();
-                let lfs = vec![b'\n'; height_rows.saturating_sub(1)];
-                parser.advance(&mut *guard, &lfs);
+                let mut rem = height_rows.saturating_sub(1);
+                const LFS: [u8; 64] = [b'\n'; 64];
+                while rem > 0 {
+                    let chunk = rem.min(LFS.len());
+                    parser.advance(&mut *guard, &LFS[..chunk]);
+                    rem -= chunk;
+                }
                 let final_abs = guard.grid().history_size()
                     + guard.grid().cursor.point.line.0.max(0) as usize;
                 anchor = final_abs.saturating_sub(height_rows.saturating_sub(1));
@@ -424,8 +453,36 @@ impl Terminal {
         &self.inline_images
     }
 
+    pub fn retired_images_is_empty(&self) -> bool {
+        self.retired_images.is_empty()
+    }
+
     pub fn take_retired_images(&mut self) -> Vec<Arc<RenderImage>> {
         std::mem::take(&mut self.retired_images)
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.cached_display_offset.load(Ordering::Relaxed)
+    }
+
+    pub fn set_cached_display_offset(&self, offset: usize) {
+        self.cached_display_offset.store(offset, Ordering::Relaxed);
+    }
+
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        let changed = {
+            let mut guard = self.term.lock();
+            if guard.grid().display_offset() > 0 {
+                guard.scroll_display(Scroll::Bottom);
+                self.cached_display_offset.store(0, Ordering::Relaxed);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn term(&self) -> &Arc<FairMutex<Term<EventProxy>>> {
@@ -439,14 +496,16 @@ impl Terminal {
     }
 
     pub fn handle_keystroke(&mut self, ks: &gpui::Keystroke, cx: &mut Context<Self>) -> bool {
-        let mode = {
-            let mut guard = self.term.lock();
-            if guard.grid().display_offset() > 0 {
-                guard.scroll_display(Scroll::Bottom);
-            }
-            *guard.mode()
-        };
+        let mode = *self.term.lock().mode();
         if let Some(bytes) = encode_keystroke(ks, mode, self.option_as_meta) {
+            {
+                let mut guard = self.term.lock();
+                if guard.grid().display_offset() > 0 {
+                    guard.scroll_display(Scroll::Bottom);
+                    self.cached_display_offset.store(0, Ordering::Relaxed);
+                }
+                guard.selection = None;
+            }
             self.write_bytes(bytes.clone());
             cx.emit(TerminalNotification::UserInput(bytes));
             cx.notify();
@@ -466,12 +525,13 @@ impl Terminal {
     }
 
     fn record_mark_at_cursor(&mut self) {
-        let line = {
+        let abs_line = {
             let guard = self.term.lock();
-            guard.grid().cursor.point.line.0
+            let grid = guard.grid();
+            grid.history_size() + grid.cursor.point.line.0.max(0) as usize
         };
-        if self.marks.last().copied() != Some(line) {
-            self.marks.push(line);
+        if self.marks.last().copied() != Some(abs_line) {
+            self.marks.push(abs_line);
             if self.marks.len() > 500 {
                 self.marks.remove(0);
             }
@@ -493,25 +553,25 @@ impl Terminal {
         let target_line = {
             let guard = self.term.lock();
             let grid = guard.grid();
+            let history_size = grid.history_size() as i32;
             let cur_top_line = -(grid.display_offset() as i32);
             if delta < 0 {
                 self.marks
                     .iter()
                     .rev()
-                    .find(|&&m| m < cur_top_line)
-                    .copied()
+                    .map(|&abs| abs as i32 - history_size)
+                    .find(|&m| m < cur_top_line)
             } else {
                 self.marks
                     .iter()
-                    .find(|&&m| m > cur_top_line)
-                    .copied()
+                    .map(|&abs| abs as i32 - history_size)
+                    .find(|&m| m > cur_top_line)
             }
         };
         if let Some(line) = target_line {
             self.scroll_to_line(line, cx);
         } else if delta > 0 {
-            self.term.lock().scroll_display(Scroll::Bottom);
-            cx.notify();
+            self.scroll_to_bottom(cx);
         }
     }
 
@@ -521,7 +581,11 @@ impl Terminal {
             let mut guard = self.term.lock();
             guard.grid_mut().clear_history();
             guard.scroll_display(Scroll::Bottom);
+            self.cached_display_offset.store(0, Ordering::Relaxed);
         }
+        self.marks.clear();
+        self.cmd_exec_pos = None;
+        self.last_cmd_range = None;
         for img in self.inline_images.drain(..) {
             self.retired_images.push(img.render_image);
         }
@@ -547,42 +611,55 @@ impl Terminal {
 
     /// Case-insensitive search across scrollback history and visible screen.
     pub fn search(&self, query: &str) -> Vec<SearchMatch> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return Vec::new();
         }
+        let q = trimmed.to_lowercase();
         let guard = self.term.lock();
         let grid = guard.grid();
         let top = grid.topmost_line().0;
         let bottom = grid.bottommost_line().0;
         let cols = grid.columns();
         let mut matches = Vec::new();
+        let mut text = String::with_capacity(cols);
+        let mut byte_to_col = Vec::with_capacity(cols);
 
         for line_i in top..=bottom {
             let row = &grid[Line(line_i)];
-            let mut text = String::with_capacity(cols);
-            let mut byte_to_col = Vec::with_capacity(cols);
+            text.clear();
+            byte_to_col.clear();
             for col in 0..cols {
-                let ch = row[Column(col)].c;
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = cell.c;
                 let c = if ch == '\0' { ' ' } else { ch };
-                let lower = c.to_ascii_lowercase();
+                let col_end = col + if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
                 let start_b = text.len();
-                text.push(lower);
+                if c.is_ascii() {
+                    text.push(c.to_ascii_lowercase());
+                } else {
+                    for lc in c.to_lowercase() {
+                        text.push(lc);
+                    }
+                }
                 for _ in start_b..text.len() {
-                    byte_to_col.push(col);
+                    byte_to_col.push((col, col_end));
                 }
             }
             let mut offset = 0;
             while let Some(pos) = text[offset..].find(&q) {
                 let b_start = offset + pos;
                 let b_end = b_start + q.len();
-                if let (Some(&col_start), Some(&col_end_inc)) =
+                if let (Some(&(col_start, _)), Some(&(_, col_end))) =
                     (byte_to_col.get(b_start), byte_to_col.get(b_end.saturating_sub(1)))
                 {
                     matches.push(SearchMatch {
                         line: line_i,
                         col_start,
-                        col_end: col_end_inc + 1,
+                        col_end,
                     });
                 }
                 offset = b_end;
@@ -620,14 +697,19 @@ impl Terminal {
 
         let cols = grid.columns();
         let mut lines: Vec<String> = Vec::with_capacity((to - from + 1) as usize);
+        let mut line_buf = String::with_capacity(cols);
         for line_i in from..=to {
             let row = &grid[Line(line_i)];
-            let mut s = String::with_capacity(cols);
+            line_buf.clear();
             for col in 0..cols {
-                let ch = row[Column(col)].c;
-                s.push(if ch == '\0' { ' ' } else { ch });
+                let cell = &row[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let ch = cell.c;
+                line_buf.push(if ch == '\0' { ' ' } else { ch });
             }
-            lines.push(s.trim_end().to_string());
+            lines.push(line_buf.trim_end().to_string());
         }
         while lines.last().is_some_and(|l| l.is_empty()) {
             lines.pop();
@@ -665,6 +747,8 @@ impl Terminal {
         if delta != 0 {
             guard.scroll_display(Scroll::Delta(delta));
         }
+        self.cached_display_offset
+            .store(guard.grid().display_offset(), Ordering::Relaxed);
         drop(guard);
         cx.notify();
     }
@@ -740,11 +824,11 @@ impl Terminal {
             text.push(if ch == '\0' { ' ' } else { ch });
         }
         drop(guard);
-        let (start, end) = token_span_at_col(&text, col)?;
-        if let Some(url) = extract_url_at_col(&text, col) {
+        let (start, end, cleaned) = extract_token_span(&text, col)?;
+        if let Some(url) = parse_url_token(cleaned) {
             return Some((start, end, TerminalLink::Url(url)));
         }
-        extract_file_link_at_col(&text, col, self.cwd.as_deref())
+        parse_file_link_token(cleaned, self.cwd.as_deref())
             .map(|link| (start, end, link))
     }
 
@@ -754,22 +838,34 @@ impl Terminal {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.term.lock().selection = None;
-        cx.notify();
+        let had_selection = self.term.lock().selection.take().is_some();
+        if had_selection {
+            cx.notify();
+        }
     }
 
     pub fn start_selection(&mut self, col: usize, row: usize, kind: SelectionType, cx: &mut Context<Self>) {
         let mut guard = self.term.lock();
+        let max_col = guard.grid().columns().saturating_sub(1);
+        let max_row = guard.grid().screen_lines().saturating_sub(1);
         let display_offset = guard.grid().display_offset() as i32;
-        let point = TermPoint::new(Line(row as i32 - display_offset), Column(col));
+        let point = TermPoint::new(
+            Line(row.min(max_row) as i32 - display_offset),
+            Column(col.min(max_col)),
+        );
         guard.selection = Some(Selection::new(kind, point, Side::Left));
         cx.notify();
     }
 
     pub fn update_selection(&mut self, col: usize, row: usize, cx: &mut Context<Self>) {
         let mut guard = self.term.lock();
+        let max_col = guard.grid().columns().saturating_sub(1);
+        let max_row = guard.grid().screen_lines().saturating_sub(1);
         let display_offset = guard.grid().display_offset() as i32;
-        let point = TermPoint::new(Line(row as i32 - display_offset), Column(col));
+        let point = TermPoint::new(
+            Line(row.min(max_row) as i32 - display_offset),
+            Column(col.min(max_col)),
+        );
         if let Some(ref mut sel) = guard.selection {
             sel.update(point, Side::Right);
         }
@@ -778,8 +874,15 @@ impl Terminal {
 
     pub fn scroll_lines(&mut self, delta: i32, cx: &mut Context<Self>) {
         if delta != 0 {
-            self.term.lock().scroll_display(Scroll::Delta(delta));
-            cx.notify();
+            let mut guard = self.term.lock();
+            let old_offset = guard.grid().display_offset();
+            guard.scroll_display(Scroll::Delta(delta));
+            let new_offset = guard.grid().display_offset();
+            self.cached_display_offset.store(new_offset, Ordering::Relaxed);
+            drop(guard);
+            if new_offset != old_offset {
+                cx.notify();
+            }
         }
     }
 
@@ -795,12 +898,23 @@ impl Terminal {
         ctrl: bool,
     ) -> bool {
         let mode = *self.term.lock().mode();
-        if let Some(bytes) = encode_mouse(kind, col, row, shift, alt, ctrl, mode) {
+        let clamped_col = col.min(self.cols.saturating_sub(1));
+        let clamped_row = row.min(self.rows.saturating_sub(1));
+        if let Some(bytes) = encode_mouse(kind, clamped_col, clamped_row, shift, alt, ctrl, mode) {
             self.write_bytes(bytes);
             true
         } else {
             false
         }
+    }
+
+    pub fn needs_resize(&self, cols: usize, rows: usize, cell_width: u16, cell_height: u16) -> bool {
+        let cols = cols.max(2);
+        let rows = rows.max(1);
+        cols != self.cols
+            || rows != self.rows
+            || cell_width != self.cell_width
+            || cell_height != self.cell_height
     }
 
     pub fn resize(&mut self, cols: usize, rows: usize, cell_width: u16, cell_height: u16) {
@@ -844,45 +958,88 @@ pub enum TerminalLink {
     },
 }
 
-fn token_span_at_col(line: &str, col: usize) -> Option<(usize, usize)> {
-    let chars: Vec<char> = line.chars().collect();
-    if col >= chars.len() || chars[col].is_whitespace() {
+fn extract_token_span(line: &str, col: usize) -> Option<(usize, usize, &str)> {
+    let mut start_char = None;
+    let mut start_byte = 0;
+    let mut end_char = 0;
+    let mut end_byte = line.len();
+    let mut found_target = false;
+
+    for (ci, (bi, ch)) in line.char_indices().enumerate() {
+        if ch.is_whitespace() {
+            if found_target {
+                end_char = ci;
+                end_byte = bi;
+                break;
+            }
+            start_char = None;
+        } else {
+            if start_char.is_none() {
+                start_char = Some(ci);
+                start_byte = bi;
+            }
+            if ci == col {
+                found_target = true;
+            }
+            end_char = ci + 1;
+            end_byte = bi + ch.len_utf8();
+        }
+    }
+
+    if !found_target {
         return None;
     }
-    let mut start = col;
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
+
+    let mut s_char = start_char?;
+    let mut s_byte = start_byte;
+    let mut e_char = end_char;
+    let mut e_byte = end_byte;
+    let mut slice = &line[s_byte..e_byte];
+
+    while let Some(first) = slice.chars().next()
+        && matches!(first, '(' | '[' | '<' | '"' | '\'')
+    {
+        s_char += 1;
+        s_byte += first.len_utf8();
+        slice = &line[s_byte..e_byte];
     }
-    let mut end = col + 1;
-    while end < chars.len() && !chars[end].is_whitespace() {
-        end += 1;
+
+    while let Some(last) = slice.chars().next_back() {
+        let should_strip = match last {
+            ')' => {
+                // Keep balanced closing ')' inside URLs such as Wikipedia links.
+                let opens = slice.bytes().filter(|&b| b == b'(').count();
+                let closes = slice.bytes().filter(|&b| b == b')').count();
+                closes > opens
+            }
+            ']' => {
+                let opens = slice.bytes().filter(|&b| b == b'[').count();
+                let closes = slice.bytes().filter(|&b| b == b']').count();
+                closes > opens
+            }
+            '>' | '"' | '\'' | '.' | ',' | ';' | ':' => true,
+            _ => false,
+        };
+        if !should_strip {
+            break;
+        }
+        e_char -= 1;
+        e_byte -= last.len_utf8();
+        slice = &line[s_byte..e_byte];
     }
-    while start < end && matches!(chars[start], '(' | '[' | '<' | '"' | '\'') {
-        start += 1;
-    }
-    while end > start && matches!(chars[end - 1], ')' | ']' | '>' | '"' | '\'' | '.' | ',' | ';') {
-        end -= 1;
-    }
-    (start < end).then_some((start, end))
+
+    (s_char < e_char).then_some((s_char, e_char, slice))
 }
 
-pub fn extract_file_link_at_col(line: &str, col: usize, cwd: Option<&str>) -> Option<TerminalLink> {
-    let chars: Vec<char> = line.chars().collect();
-    if col >= chars.len() || chars[col].is_whitespace() {
-        return None;
+fn parse_url_token(cleaned: &str) -> Option<String> {
+    if cleaned.starts_with("https://") || cleaned.starts_with("http://") {
+        Some(cleaned.to_string())
+    } else {
+        None
     }
-    let mut start = col;
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
-    }
-    let mut end = col + 1;
-    while end < chars.len() && !chars[end].is_whitespace() {
-        end += 1;
-    }
-    let token: String = chars[start..end].iter().collect();
-    let cleaned = token
-        .trim_start_matches(['(', '[', '<', '"', '\''])
-        .trim_end_matches([')', ']', '>', '"', '\'', '.', ',', ';']);
+}
+
+fn parse_file_link_token(cleaned: &str, cwd: Option<&str>) -> Option<TerminalLink> {
     if cleaned.is_empty() || cleaned.contains("://") {
         return None;
     }
@@ -935,28 +1092,14 @@ pub fn extract_file_link_at_col(line: &str, col: usize, cwd: Option<&str>) -> Op
     }
 }
 
+pub fn extract_file_link_at_col(line: &str, col: usize, cwd: Option<&str>) -> Option<TerminalLink> {
+    let (_, _, cleaned) = extract_token_span(line, col)?;
+    parse_file_link_token(cleaned, cwd)
+}
+
 pub fn extract_url_at_col(line: &str, col: usize) -> Option<String> {
-    let chars: Vec<char> = line.chars().collect();
-    if col >= chars.len() || chars[col].is_whitespace() {
-        return None;
-    }
-    let mut start = col;
-    while start > 0 && !chars[start - 1].is_whitespace() {
-        start -= 1;
-    }
-    let mut end = col + 1;
-    while end < chars.len() && !chars[end].is_whitespace() {
-        end += 1;
-    }
-    let token: String = chars[start..end].iter().collect();
-    let cleaned = token
-        .trim_start_matches(['(', '[', '<', '"', '\''])
-        .trim_end_matches([')', ']', '>', '"', '\'', '.', ',', ';', ':']);
-    if cleaned.starts_with("https://") || cleaned.starts_with("http://") {
-        Some(cleaned.to_string())
-    } else {
-        None
-    }
+    let (_, _, cleaned) = extract_token_span(line, col)?;
+    parse_url_token(cleaned)
 }
 
 #[cfg(test)]

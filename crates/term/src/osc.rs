@@ -49,6 +49,7 @@ pub struct OscParser {
 
 const MAX_OSC_LEN: usize = 4096;
 const MAX_GRAPHICS_LEN: usize = 32 * 1024 * 1024;
+const BUF_SHRINK_THRESHOLD: usize = 64 * 1024;
 
 impl Default for OscParser {
     fn default() -> Self {
@@ -64,21 +65,36 @@ impl OscParser {
         }
     }
 
+    fn reset_buf(&mut self) {
+        self.buf.clear();
+        if self.buf.capacity() > BUF_SHRINK_THRESHOLD {
+            self.buf = Vec::with_capacity(256);
+        }
+    }
+
     /// Feed a chunk of PTY output bytes and invoke `on_event` for each parsed OSC event.
     pub fn feed(&mut self, bytes: &[u8], mut on_event: impl FnMut(OscEvent)) {
-        for &b in bytes {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.state == State::Ground {
+                let Some(rel) = bytes[i..].iter().position(|&b| b == 0x1b) else {
+                    break;
+                };
+                i += rel + 1;
+                self.state = State::Esc;
+                continue;
+            }
+
+            let b = bytes[i];
+            i += 1;
             match self.state {
-                State::Ground => {
-                    if b == 0x1b {
-                        self.state = State::Esc;
-                    }
-                }
+                State::Ground => unreachable!(),
                 State::Esc => {
                     if b == b']' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Osc;
                     } else if b == b'_' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::ApcStart;
                     } else if b == 0x1b {
                         self.state = State::Esc;
@@ -91,14 +107,15 @@ impl OscParser {
                         if let Some(ev) = parse_osc(&self.buf) {
                             on_event(ev);
                         }
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Ground;
                     } else if b == 0x1b {
                         self.state = State::OscEsc;
+                    } else if b == 0x18 || b == 0x1a {
+                        self.reset_buf();
+                        self.state = State::Ground;
                     } else {
-                        let cap = if self.buf.starts_with(b"1337;File=")
-                            || self.buf.starts_with(b"1337;MultipartFile=")
-                        {
+                        let cap = if self.buf.starts_with(b"1337;File=") {
                             MAX_GRAPHICS_LEN
                         } else {
                             MAX_OSC_LEN
@@ -113,22 +130,25 @@ impl OscParser {
                         if let Some(ev) = parse_osc(&self.buf) {
                             on_event(ev);
                         }
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Ground;
                     } else if b == b']' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Osc;
                     } else if b == b'_' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::ApcStart;
+                    } else if b == 0x1b {
+                        self.reset_buf();
+                        self.state = State::Esc;
                     } else {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Ground;
                     }
                 }
                 State::ApcStart => {
                     if b == b'G' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Apc;
                     } else if b == 0x1b {
                         self.state = State::Esc;
@@ -139,6 +159,9 @@ impl OscParser {
                 State::Apc => {
                     if b == 0x1b {
                         self.state = State::ApcEsc;
+                    } else if b == 0x18 || b == 0x1a {
+                        self.reset_buf();
+                        self.state = State::Ground;
                     } else if self.buf.len() < MAX_GRAPHICS_LEN {
                         self.buf.push(b);
                     }
@@ -148,16 +171,19 @@ impl OscParser {
                         if let Some(ev) = parse_kitty_apc(&self.buf) {
                             on_event(ev);
                         }
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Ground;
                     } else if b == b']' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Osc;
                     } else if b == b'_' {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::ApcStart;
+                    } else if b == 0x1b {
+                        self.reset_buf();
+                        self.state = State::Esc;
                     } else {
-                        self.buf.clear();
+                        self.reset_buf();
                         self.state = State::Ground;
                     }
                 }
@@ -208,13 +234,19 @@ fn parse_iterm2_osc(rest: &str) -> Option<OscEvent> {
     if params.get("inline").map(String::as_str) != Some("1") {
         return None;
     }
-    let cleaned: Vec<u8> = data_b64
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(&cleaned)
-        .ok()?;
+    let data = if data_b64.bytes().any(|b| b.is_ascii_whitespace()) {
+        let cleaned: Vec<u8> = data_b64
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(&cleaned)
+            .ok()?
+    } else {
+        base64::engine::general_purpose::STANDARD
+            .decode(data_b64.as_bytes())
+            .ok()?
+    };
     Some(OscEvent::Graphics(GraphicsCommand::Iterm2Inline {
         params,
         data,

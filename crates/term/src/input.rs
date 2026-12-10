@@ -40,7 +40,9 @@ pub fn encode_keystroke(
         } else {
             b"\t".to_vec()
         }),
-        "backspace" => Some(if alt {
+        "backspace" => Some(if alt && ctrl {
+            b"\x1b\x08".to_vec()
+        } else if alt {
             b"\x1b\x7f".to_vec()
         } else if ctrl {
             b"\x08".to_vec()
@@ -95,7 +97,7 @@ pub fn encode_keystroke(
             b'\\' | b'4' => Some(0x1c),
             b']' | b'5' => Some(0x1d),
             b'^' | b'6' => Some(0x1e),
-            b'_' | b'/' | b'7' => Some(0x1f),
+            b'_' | b'-' | b'/' | b'7' => Some(0x1f),
             b'?' | b'8' => Some(0x7f),
             _ => None,
         };
@@ -107,10 +109,15 @@ pub fn encode_keystroke(
     // Option-as-Meta + single printable key
     if alt && ks.key.len() == 1 {
         let mut out = vec![0x1b];
+        let b = ks.key.as_bytes()[0];
         if shift {
-            out.extend_from_slice(ks.key.to_uppercase().as_bytes());
+            if let Some(shifted) = shift_us_punct(b) {
+                out.push(shifted);
+            } else {
+                out.extend_from_slice(ks.key.to_uppercase().as_bytes());
+            }
         } else {
-            out.extend_from_slice(ks.key.as_bytes());
+            out.push(b);
         }
         return Some(out);
     }
@@ -139,13 +146,50 @@ pub fn encode_keystroke(
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        let mut out = Vec::with_capacity(normalized.len() + 12);
+        // Strip bracketed-paste escape markers from untrusted clipboard text to prevent injection.
+        let safe = if normalized.contains("\x1b[201~") || normalized.contains("\x1b[200~") {
+            std::borrow::Cow::Owned(
+                normalized
+                    .replace("\x1b[201~", "")
+                    .replace("\x1b[200~", ""),
+            )
+        } else {
+            std::borrow::Cow::Borrowed(normalized.as_str())
+        };
+        let mut out = Vec::with_capacity(safe.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(normalized.as_bytes());
+        out.extend_from_slice(safe.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
         normalized.into_bytes()
+    }
+}
+
+fn shift_us_punct(b: u8) -> Option<u8> {
+    match b {
+        b'1' => Some(b'!'),
+        b'2' => Some(b'@'),
+        b'3' => Some(b'#'),
+        b'4' => Some(b'$'),
+        b'5' => Some(b'%'),
+        b'6' => Some(b'^'),
+        b'7' => Some(b'&'),
+        b'8' => Some(b'*'),
+        b'9' => Some(b'('),
+        b'0' => Some(b')'),
+        b'-' => Some(b'_'),
+        b'=' => Some(b'+'),
+        b'[' => Some(b'{'),
+        b']' => Some(b'}'),
+        b'\\' => Some(b'|'),
+        b';' => Some(b':'),
+        b'\'' => Some(b'"'),
+        b',' => Some(b'<'),
+        b'.' => Some(b'>'),
+        b'/' => Some(b'?'),
+        b'`' => Some(b'~'),
+        _ => None,
     }
 }
 

@@ -215,6 +215,39 @@ mod tests {
             classify_process("node", "/opt/homebrew/bin/node", &["node".into(), "/opt/homebrew/bin/gemini".into()]),
             Some(AgentKind::Gemini)
         );
+        // Must not false-positive when editing/inspecting files in a directory named after an agent.
+        assert_eq!(
+            classify_process(
+                "vim",
+                "/usr/bin/vim",
+                &["vim".into(), "/Users/me/claude/notes.md".into()]
+            ),
+            None
+        );
+        assert_eq!(
+            classify_process("myapp", "/Users/me/claude/target/debug/myapp", &[]),
+            None
+        );
+        // Native Claude binary installed under ~/.local/share/claude/versions/...
+        assert_eq!(
+            classify_process(
+                "2.1.0",
+                "/Users/me/.local/share/claude/versions/2.1.0",
+                &[]
+            ),
+            Some(AgentKind::Claude)
+        );
+    }
+
+    #[test]
+    fn empty_event_hint_falls_back_to_json_event() {
+        let parsed = parse_hook_payload(
+            "claude",
+            Some("  "),
+            Some(r#"{"hook_event_name":"Stop","session_id":"s1"}"#),
+        )
+        .unwrap();
+        assert_eq!(parsed.event, AgentHookEvent::Done);
     }
 
     #[test]

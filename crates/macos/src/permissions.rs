@@ -28,7 +28,9 @@ pub struct MacPermissionsStatus {
 /// Inspect macOS Full Disk Access without triggering any blocking TCC prompt.
 pub fn inspect_macos_permissions() -> MacPermissionsStatus {
     let bundled_app = NSBundle::mainBundle().bundleIdentifier().is_some();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
     let full_disk_access = match home {
         Some(h) => {
             let safari = h.join("Library").join("Safari");
@@ -161,7 +163,7 @@ const WORKFLOW_DOCUMENT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
                     <key>COMMAND_STRING</key>
                     <string>for f in "$@"; do
   dir="$f"
-  [ -f "$dir" ] &amp;&amp; dir="$(dirname "$dir")"
+  [ ! -d "$dir" ] &amp;&amp; [ -e "$dir" ] &amp;&amp; dir="$(dirname "$dir")"
   open -b dev.delphin.app "$dir"
   break
 done</string>
@@ -248,43 +250,53 @@ done</string>
 
 /// Install the macOS Finder Quick Action (`~/Library/Services/Open in Delphin.workflow`),
 /// register the running `.app` bundle with Launch Services, and refresh `pbs`.
+/// Heavy subprocesses (`lsregister`, `pluginkit`, `pbs`) run on a background thread so UI clicks
+/// never block the main thread.
 pub fn register_finder_services_now() -> bool {
-    let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
     let bundle_path = NSBundle::mainBundle().bundlePath().to_string();
-    if bundle_path.ends_with(".app") {
-        let _ = Command::new(lsreg).args(["-f", &bundle_path]).output();
-        let appex = PathBuf::from(&bundle_path)
-            .join("Contents")
-            .join("PlugIns")
-            .join("DelphinFinder.appex");
-        if appex.exists() {
-            let _ = Command::new("/usr/bin/pluginkit")
-                .args(["-a", &appex.to_string_lossy()])
-                .output();
-        }
-    }
-    let _ = Command::new("/usr/bin/pluginkit")
-        .args(["-e", "use", "-i", "dev.delphin.app.FinderSync"])
-        .output();
 
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    let workflow_ok = if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+    {
         let wf_contents = home
             .join("Library")
             .join("Services")
             .join("Open in Delphin.workflow")
             .join("Contents");
-        if std::fs::create_dir_all(&wf_contents).is_ok() {
-            let _ = std::fs::write(wf_contents.join("Info.plist"), WORKFLOW_INFO_PLIST);
-            let _ = std::fs::write(wf_contents.join("document.wflow"), WORKFLOW_DOCUMENT);
-        }
-    }
+        std::fs::create_dir_all(&wf_contents).is_ok()
+            && std::fs::write(wf_contents.join("Info.plist"), WORKFLOW_INFO_PLIST).is_ok()
+            && std::fs::write(wf_contents.join("document.wflow"), WORKFLOW_DOCUMENT).is_ok()
+    } else {
+        false
+    };
 
-    Command::new("/System/Library/CoreServices/pbs")
-        .arg("-flush")
-        .output()
-        .ok();
-    Command::new("/System/Library/CoreServices/pbs")
-        .arg("-update")
-        .output()
-        .is_ok()
+    let _ = std::thread::Builder::new()
+        .name("delphin-finder-register".into())
+        .spawn(move || {
+            let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+            if bundle_path.ends_with(".app") {
+                let _ = Command::new(lsreg).args(["-f", &bundle_path]).output();
+                let appex = PathBuf::from(&bundle_path)
+                    .join("Contents")
+                    .join("PlugIns")
+                    .join("DelphinFinder.appex");
+                if appex.exists() {
+                    let _ = Command::new("/usr/bin/pluginkit")
+                        .args(["-a", &appex.to_string_lossy()])
+                        .output();
+                }
+            }
+            let _ = Command::new("/usr/bin/pluginkit")
+                .args(["-e", "use", "-i", "dev.delphin.app.FinderSync"])
+                .output();
+            let _ = Command::new("/System/Library/CoreServices/pbs")
+                .arg("-flush")
+                .output();
+            let _ = Command::new("/System/Library/CoreServices/pbs")
+                .arg("-update")
+                .output();
+        });
+
+    workflow_ok
 }

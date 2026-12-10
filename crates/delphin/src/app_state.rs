@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use delphin_agents::{AgentRegistry, AgyQuotaSnapshot, AgyUsageTracker, fetch_agy_quota};
-use delphin_config::{default_config_path, load_config};
+use delphin_config::Config;
 use delphin_macos::{is_app_active, is_dark_mode, send_notification, set_dock_badge};
 use gpui::{
     App, Bounds, Global, Pixels, TitlebarOptions, WindowBackgroundAppearance, WindowBounds,
@@ -16,6 +16,7 @@ use crate::workspace::{Workspace, load_saved_window_bounds};
 
 pub struct AppState {
     pub sock_path: String,
+    pub config: Config,
     pub windows: Vec<WindowHandle<Workspace>>,
     pub agents: AgentRegistry,
     pub agy_usage: AgyUsageTracker,
@@ -23,17 +24,18 @@ pub struct AppState {
     pub agy_quota_loading: bool,
     pub quick_terminal: QuickTerminalController,
     pub spinner_tick: usize,
+    pub force_onboarding: bool,
 }
 
 impl Global for AppState {}
 
 impl AppState {
-    pub fn new(sock_path: String) -> Self {
+    pub fn new(sock_path: String, config: Config, force_onboarding: bool) -> Self {
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
-        let mut agy_usage = AgyUsageTracker::new(&home);
-        agy_usage.refresh(None);
+        let agy_usage = AgyUsageTracker::new(&home);
         Self {
             sock_path,
+            config,
             windows: Vec::new(),
             agents: AgentRegistry::new(),
             agy_usage,
@@ -41,7 +43,21 @@ impl AppState {
             agy_quota_loading: false,
             quick_terminal: QuickTerminalController::new(),
             spinner_tick: 0,
+            force_onboarding,
         }
+    }
+
+    pub fn any_agent_active(&self) -> bool {
+        self.agents
+            .sessions()
+            .iter()
+            .any(|s| s.state == delphin_agents::AgentState::Working)
+            || self
+                .agy_usage
+                .snapshot()
+                .active
+                .as_ref()
+                .is_some_and(|u| u.is_running)
     }
 }
 
@@ -69,10 +85,21 @@ pub fn refresh_agy_quota_async(cx: &mut App) {
                     changed = !same;
                 }
                 Err(err) => {
-                    if let Some(prev) = app.agy_quota.as_mut()
-                        && prev.error.as_deref() != Some(err.as_str())
-                    {
-                        prev.error = Some(err);
+                    if let Some(prev) = app.agy_quota.as_mut() {
+                        if prev.error.as_deref() != Some(err.as_str()) {
+                            prev.error = Some(err);
+                            changed = true;
+                        }
+                    } else {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0);
+                        app.agy_quota = Some(AgyQuotaSnapshot {
+                            groups: Vec::new(),
+                            fetched_unix_secs: now,
+                            error: Some(err),
+                        });
                         changed = true;
                     }
                 }
@@ -104,7 +131,7 @@ pub fn open_workspace_window(
     cx: &mut App,
 ) {
     prune_windows(cx);
-    let (cfg, _) = load_config(&default_config_path());
+    let cfg = cx.global::<AppState>().config.clone();
     let is_first = cx.global::<AppState>().windows.is_empty();
 
     let resolved_bounds = bounds
@@ -134,12 +161,13 @@ pub fn open_workspace_window(
         WindowBackgroundAppearance::Opaque
     };
 
+    let traffic_light_y = ((cfg.window.tab_bar_height.clamp(28.0, 48.0) - 14.0) / 2.0).max(7.0);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(clamped_bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("Delphin".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.0), px(12.0))),
+            traffic_light_position: Some(point(px(12.0), px(traffic_light_y))),
         }),
         is_resizable: true,
         is_minimizable: true,
@@ -150,11 +178,27 @@ pub fn open_workspace_window(
     };
 
     let sock_path = cx.global::<AppState>().sock_path.clone();
+    let force_onboarding = if is_first && cx.global::<AppState>().force_onboarding {
+        cx.global_mut::<AppState>().force_onboarding = false;
+        true
+    } else {
+        false
+    };
     let allow_restore =
         is_first && initial_tab.is_none() && initial_cwd.is_none() && restore_session_if_first;
 
     let open_task = cx.open_window(options, move |window, cx| {
-        cx.new(|cx| Workspace::new_with(sock_path, initial_tab, initial_cwd, allow_restore, window, cx))
+        cx.new(|cx| {
+            Workspace::new_with(
+                sock_path,
+                initial_tab,
+                initial_cwd,
+                allow_restore,
+                force_onboarding,
+                window,
+                cx,
+            )
+        })
     });
 
     cx.spawn(async move |cx| {
@@ -294,7 +338,7 @@ pub fn toggle_quick_terminal_from_app(cx: &mut App) {
     if let Some(h) = target {
         let _ = h.update(cx, |ws, _, cx| ws.toggle_quick_terminal(cx));
     } else {
-        let (cfg, _) = load_config(&default_config_path());
+        let cfg = cx.global::<AppState>().config.clone();
         let style = crate::workspace::Workspace::terminal_style_from_config(&cfg, is_dark_mode(), 0.0);
         let opts = crate::workspace::Workspace::spawn_options_from_config(
             &cfg,
@@ -314,7 +358,7 @@ pub fn toggle_quick_terminal_from_app(cx: &mut App) {
 }
 
 pub fn notify_agent_alert(alert: &delphin_agents::AgentAlert, cx: &mut App) {
-    let (cfg, _) = load_config(&default_config_path());
+    let cfg = cx.global::<AppState>().config.clone();
     let should_notify = match alert.state {
         delphin_agents::AgentState::NeedsInput => {
             cfg.agents.notify_on.iter().any(|s| s == "needs_input")
@@ -383,21 +427,6 @@ pub fn poll_app_background(cx: &mut App) {
             }
         }
         if app.agy_usage.refresh(active_agy_session.as_deref()) {
-            changed = true;
-        }
-        let any_working = app
-            .agents
-            .sessions()
-            .iter()
-            .any(|s| s.state == delphin_agents::AgentState::Working)
-            || app
-                .agy_usage
-                .snapshot()
-                .active
-                .as_ref()
-                .is_some_and(|u| u.is_running);
-        if any_working {
-            app.spinner_tick = (app.spinner_tick + 1) % 10;
             changed = true;
         }
     }

@@ -1,6 +1,7 @@
 //! Delphin TOML configuration schema and defaults.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -35,7 +36,10 @@ impl Default for Config {
         let shell = if Path::new("/opt/homebrew/bin/fish").exists() {
             "/opt/homebrew/bin/fish".to_string()
         } else {
-            std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/zsh".to_string())
         };
         Self {
             setup_completed: false,
@@ -484,18 +488,64 @@ fn default_danger_patterns() -> Vec<String> {
     ]
 }
 
+static CONFIG_DIR_OVERRIDE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Override the configuration directory for this process (e.g., via `--config-dir`).
+pub fn set_config_dir_override(dir: PathBuf) {
+    let _ = CONFIG_DIR_OVERRIDE.set(dir);
+}
+
 pub fn default_config_dir() -> PathBuf {
+    if let Some(dir) = CONFIG_DIR_OVERRIDE.get() {
+        return dir.clone();
+    }
+    if let Ok(dir) = std::env::var("DELPHIN_CONFIG_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
     if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
         && !xdg.is_empty()
     {
         return PathBuf::from(xdg).join("delphin");
     }
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ".".to_string());
     PathBuf::from(home).join(".config").join("delphin")
 }
 
 pub fn default_config_path() -> PathBuf {
     default_config_dir().join("config.toml")
+}
+
+fn sanitize_f32(val: f32, default: f32, min: f32, max: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(min, max)
+    } else {
+        default
+    }
+}
+
+impl Config {
+    /// Clamp numeric settings to safe finite bounds without rejecting user configs.
+    pub fn sanitize(&mut self) {
+        self.font.size = sanitize_f32(self.font.size, 14.0, 6.0, 96.0);
+        self.font.line_height = sanitize_f32(self.font.line_height, 1.25, 0.8, 3.0);
+        self.window.opacity = sanitize_f32(self.window.opacity, 0.92, 0.1, 1.0);
+        self.window.background_image_opacity =
+            sanitize_f32(self.window.background_image_opacity, 0.22, 0.0, 1.0);
+        self.window.padding = sanitize_f32(self.window.padding, 10.0, 0.0, 64.0);
+        self.window.tab_bar_height = sanitize_f32(self.window.tab_bar_height, 38.0, 24.0, 64.0);
+        self.window.sidebar_width = sanitize_f32(self.window.sidebar_width, 268.0, 180.0, 600.0);
+        self.window.inactive_pane_dim = sanitize_f32(self.window.inactive_pane_dim, 0.0, 0.0, 0.85);
+        self.quick_terminal.height = sanitize_f32(self.quick_terminal.height, 0.4, 0.15, 0.95);
+        self.scrollback = self.scrollback.min(500_000);
+        if self.shell.trim().is_empty() {
+            self.shell = Config::default().shell;
+        }
+    }
 }
 
 /// Load config from `path`. On parse error, returns `(Config::default(), Some(error))` so Delphin
@@ -511,7 +561,10 @@ pub fn load_config(path: &Path) -> (Config, Option<String>) {
 
 pub fn parse_config_str(raw: &str) -> (Config, Option<String>) {
     match toml::from_str::<Config>(raw) {
-        Ok(cfg) => (cfg, None),
+        Ok(mut cfg) => {
+            cfg.sanitize();
+            (cfg, None)
+        }
         Err(e) => (Config::default(), Some(format!("Invalid config.toml: {e}"))),
     }
 }

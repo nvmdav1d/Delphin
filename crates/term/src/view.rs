@@ -7,7 +7,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::selection::SelectionType;
+use alacritty_terminal::index::{Column, Line, Point as TermPoint};
+use alacritty_terminal::selection::{SelectionRange, SelectionType};
+use alacritty_terminal::term::TermDamage;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{
@@ -70,6 +72,9 @@ struct PendingDrag {
 struct PrepaintScratch {
     row_texts: Vec<String>,
     row_runs: Vec<Vec<TextRun>>,
+    row_bgs: Vec<Vec<BgRect>>,
+    damaged: Vec<bool>,
+    dirty_indices: Vec<usize>,
 }
 
 impl PrepaintScratch {
@@ -77,6 +82,9 @@ impl PrepaintScratch {
         Self {
             row_texts: Vec::new(),
             row_runs: Vec::new(),
+            row_bgs: Vec::new(),
+            damaged: Vec::new(),
+            dirty_indices: Vec::new(),
         }
     }
 }
@@ -84,6 +92,32 @@ impl PrepaintScratch {
 thread_local! {
     /// Shared across all panes on the UI thread (prepaint is sequential), avoiding per-pane buffers.
     static PREPAINT_SCRATCH: RefCell<PrepaintScratch> = RefCell::new(PrepaintScratch::new());
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct FontCacheKey {
+    family: SharedString,
+    font_size_bits: u32,
+    line_height_bits: u32,
+    ligatures: bool,
+}
+
+struct CachedFonts {
+    key: FontCacheKey,
+    resolved_family: SharedString,
+    base: Font,
+    bold: Font,
+    italic: Font,
+    bold_italic: Font,
+    cell_width: Pixels,
+    cell_height: Pixels,
+}
+
+#[derive(Clone, Default)]
+struct CachedRow {
+    hash: u64,
+    line: Option<ShapedLine>,
+    bg_rects: Vec<BgRect>,
 }
 
 struct TerminalLayoutState {
@@ -94,7 +128,14 @@ struct TerminalLayoutState {
     has_animated_image: Cell<bool>,
     next_frame_ms: Cell<u64>,
     anim_wake_tx: smol::channel::Sender<()>,
-    row_cache: RefCell<Vec<Option<(u64, ShapedLine)>>>,
+    blink_wake_tx: smol::channel::Sender<()>,
+    fonts: RefCell<Option<CachedFonts>>,
+    cached_rows: RefCell<Vec<CachedRow>>,
+    last_dims: Cell<(usize, usize)>,
+    last_display_offset: Cell<i32>,
+    last_selection: Cell<Option<SelectionRange>>,
+    last_cursor: Cell<(i32, usize, CursorShape)>,
+    last_style_key: Cell<u64>,
 }
 
 /// Interactive GPUI view wrapping a `Terminal` entity.
@@ -107,9 +148,11 @@ pub struct TerminalView {
     search_matches: Vec<SearchMatch>,
     active_match: Option<usize>,
     hovered_link: Option<(usize, usize, usize)>,
+    last_hover_query: Option<(usize, usize, Instant)>,
     dragging: bool,
     pending_selection: Option<PendingDrag>,
     mouse_button_held: Option<u8>,
+    scroll_remainder_y: f32,
     cursor_visible: bool,
     last_keystroke: Instant,
     layout_state: Rc<TerminalLayoutState>,
@@ -127,6 +170,7 @@ impl TerminalView {
         cx.observe(&terminal, |_, _, cx| cx.notify()).detach();
 
         let (anim_wake_tx, anim_wake_rx) = smol::channel::bounded::<()>(1);
+        let (blink_wake_tx, blink_wake_rx) = smol::channel::bounded::<()>(1);
         let layout_state = Rc::new(TerminalLayoutState {
             cell_size: Cell::new((px(8.0), px(18.0))),
             bounds: Cell::new(Bounds::new(point(px(0.0), px(0.0)), size(px(0.0), px(0.0)))),
@@ -135,7 +179,14 @@ impl TerminalView {
             has_animated_image: Cell::new(false),
             next_frame_ms: Cell::new(50),
             anim_wake_tx,
-            row_cache: RefCell::new(Vec::new()),
+            blink_wake_tx,
+            fonts: RefCell::new(None),
+            cached_rows: RefCell::new(Vec::new()),
+            last_dims: Cell::new((0, 0)),
+            last_display_offset: Cell::new(0),
+            last_selection: Cell::new(None),
+            last_cursor: Cell::new((0, 0, CursorShape::Hidden)),
+            last_style_key: Cell::new(0),
         });
 
         // Animated GIF ticker: sleeps on channel with 0% CPU when no GIF is visible.
@@ -143,7 +194,7 @@ impl TerminalView {
         cx.spawn(async move |this, cx| {
             while anim_wake_rx.recv().await.is_ok() {
                 while anim_state.has_animated_image.get() {
-                    let wait_ms = anim_state.next_frame_ms.get().clamp(20, 250);
+                    let wait_ms = anim_state.next_frame_ms.get().clamp(16, 2000);
                     smol::Timer::after(Duration::from_millis(wait_ms)).await;
                     let Ok(()) = this.update(cx, |_, cx| {
                         cx.notify();
@@ -155,28 +206,35 @@ impl TerminalView {
         })
         .detach();
 
-        // Cursor blink timer (530ms); pauses while actively typing and skips unfocused panes.
+        // Cursor blink timer (530ms); sleeps with 0% CPU when unfocused or blink disabled.
         cx.spawn(async move |this, cx| {
-            loop {
-                smol::Timer::after(Duration::from_millis(530)).await;
-                let Ok(()) = this.update(cx, |view, cx| {
-                    if view.style.cursor_blink && view.layout_state.focused.get() {
-                        if view.last_keystroke.elapsed() < Duration::from_millis(600) {
-                            if !view.cursor_visible {
-                                view.cursor_visible = true;
+            while blink_wake_rx.recv().await.is_ok() {
+                loop {
+                    smol::Timer::after(Duration::from_millis(530)).await;
+                    let mut keep_running = false;
+                    let Ok(()) = this.update(cx, |view, cx| {
+                        if view.style.cursor_blink && view.layout_state.focused.get() {
+                            keep_running = true;
+                            if view.last_keystroke.elapsed() < Duration::from_millis(600) {
+                                if !view.cursor_visible {
+                                    view.cursor_visible = true;
+                                    cx.notify();
+                                }
+                            } else {
+                                view.cursor_visible = !view.cursor_visible;
                                 cx.notify();
                             }
-                        } else {
-                            view.cursor_visible = !view.cursor_visible;
+                        } else if !view.cursor_visible {
+                            view.cursor_visible = true;
                             cx.notify();
                         }
-                    } else if !view.cursor_visible {
-                        view.cursor_visible = true;
-                        cx.notify();
+                    }) else {
+                        return;
+                    };
+                    if !keep_running {
+                        break;
                     }
-                }) else {
-                    break;
-                };
+                }
             }
         })
         .detach();
@@ -190,9 +248,11 @@ impl TerminalView {
             search_matches: Vec::new(),
             active_match: None,
             hovered_link: None,
+            last_hover_query: None,
             dragging: false,
             pending_selection: None,
             mouse_button_held: None,
+            scroll_remainder_y: 0.0,
             cursor_visible: true,
             last_keystroke: Instant::now() - Duration::from_secs(2),
             layout_state,
@@ -212,6 +272,7 @@ impl TerminalView {
             self.pending_selection = None;
             self.mouse_button_held = None;
             self.hovered_link = None;
+            self.last_hover_query = None;
             self.terminal.update(cx, |t, cx| t.clear_selection(cx));
         }
     }
@@ -233,6 +294,9 @@ impl TerminalView {
 
     pub fn set_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
         self.style = style;
+        if self.style.cursor_blink && self.layout_state.focused.get() {
+            let _ = self.layout_state.blink_wake_tx.try_send(());
+        }
         cx.notify();
     }
 
@@ -250,14 +314,15 @@ impl TerminalView {
         }
     }
 
-    fn pixel_to_cell(&self, pos: Point<Pixels>) -> (usize, usize) {
+    fn pixel_to_cell(&self, pos: Point<Pixels>, cx: &App) -> (usize, usize) {
         let pad = px(self.style.padding);
         let bounds = self.layout_state.bounds.get();
         let cell = self.layout_state.cell_size.get();
         let rel_x = (pos.x - bounds.origin.x - pad).max(px(0.0));
         let rel_y = (pos.y - bounds.origin.y - pad).max(px(0.0));
-        let col = (rel_x / cell.0).floor().max(0.0) as usize;
-        let row = (rel_y / cell.1).floor().max(0.0) as usize;
+        let term = self.terminal.read(cx);
+        let col = ((rel_x / cell.0).floor().max(0.0) as usize).min(term.cols.saturating_sub(1));
+        let row = ((rel_y / cell.1).floor().max(0.0) as usize).min(term.rows.saturating_sub(1));
         (col, row)
     }
 
@@ -288,9 +353,11 @@ impl TerminalView {
             .terminal
             .update(cx, |term, cx| term.handle_keystroke(&event.keystroke, cx));
         if handled {
-            self.terminal.update(cx, |t, cx| t.clear_selection(cx));
             self.last_keystroke = Instant::now();
             self.cursor_visible = true;
+            if self.style.cursor_blink && self.layout_state.focused.get() {
+                let _ = self.layout_state.blink_wake_tx.try_send(());
+            }
             cx.stop_propagation();
         }
     }
@@ -300,7 +367,7 @@ impl TerminalView {
             return;
         }
         window.focus(&self.focus_handle, cx);
-        let (col, row) = self.pixel_to_cell(event.position);
+        let (col, row) = self.pixel_to_cell(event.position, cx);
         // Cmd+Click opens URLs in the browser or existing file[:line[:col]] links in your editor.
         if event.button == MouseButton::Left
             && event.modifiers.platform
@@ -368,6 +435,7 @@ impl TerminalView {
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.mouse_disabled {
             self.hovered_link = None;
+            self.last_hover_query = None;
             return;
         }
         let in_bounds = self.layout_state.bounds.get().contains(&event.position);
@@ -378,34 +446,43 @@ impl TerminalView {
             self.mouse_button_held = None;
 
             // Cmd+Hover highlights clickable URL / file[:line[:col]] links.
-            let next_hover = if in_bounds && event.modifiers.platform {
-                let (col, row) = self.pixel_to_cell(event.position);
-                self.terminal
+            if in_bounds && event.modifiers.platform {
+                let (col, row) = self.pixel_to_cell(event.position, cx);
+                let last_output_at = self.terminal.read(cx).last_output_at;
+                if self.last_hover_query == Some((col, row, last_output_at)) {
+                    return;
+                }
+                self.last_hover_query = Some((col, row, last_output_at));
+                let next_hover = self
+                    .terminal
                     .read(cx)
                     .link_span_at(col, row)
-                    .map(|(cs, ce, _)| (row, cs, ce))
+                    .map(|(cs, ce, _)| (row, cs, ce));
+                if next_hover != self.hovered_link {
+                    self.hovered_link = next_hover;
+                    cx.notify();
+                }
             } else {
-                None
-            };
-            if next_hover != self.hovered_link {
-                self.hovered_link = next_hover;
-                cx.notify();
+                self.last_hover_query = None;
+                if self.hovered_link.is_some() {
+                    self.hovered_link = None;
+                    cx.notify();
+                }
             }
             return;
         }
-        if !in_bounds {
-            return;
-        }
-        let (col, row) = self.pixel_to_cell(event.position);
+        let (col, row) = self.pixel_to_cell(event.position, cx);
         if let Some(btn) = self.mouse_button_held {
-            let _ = self.terminal.read(cx).report_mouse(
-                MouseEventKind::Drag(btn),
-                col,
-                row,
-                event.modifiers.shift,
-                event.modifiers.alt,
-                event.modifiers.control,
-            );
+            if in_bounds {
+                let _ = self.terminal.read(cx).report_mouse(
+                    MouseEventKind::Drag(btn),
+                    col,
+                    row,
+                    event.modifiers.shift,
+                    event.modifiers.alt,
+                    event.modifiers.control,
+                );
+            }
             return;
         }
         if event.pressed_button != Some(MouseButton::Left) {
@@ -467,7 +544,7 @@ impl TerminalView {
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(btn) = self.mouse_button_held.take() {
-            let (col, row) = self.pixel_to_cell(event.position);
+            let (col, row) = self.pixel_to_cell(event.position, cx);
             let _ = self.terminal.read(cx).report_mouse(
                 MouseEventKind::Release(btn),
                 col,
@@ -485,11 +562,24 @@ impl TerminalView {
             return;
         }
         let lines = match event.delta {
-            ScrollDelta::Lines(delta) => (delta.y * 3.0).round() as i32,
+            ScrollDelta::Lines(delta) => {
+                self.scroll_remainder_y = 0.0;
+                (delta.y * 3.0).round() as i32
+            }
             ScrollDelta::Pixels(delta) => {
-                let ch = self.layout_state.cell_size.get().1;
-                if ch > px(0.0) {
-                    (delta.y / ch).round() as i32
+                let ch = f32::from(self.layout_state.cell_size.get().1);
+                if ch > 0.0 {
+                    let dy = f32::from(delta.y);
+                    if dy != 0.0
+                        && self.scroll_remainder_y != 0.0
+                        && dy.signum() != self.scroll_remainder_y.signum()
+                    {
+                        self.scroll_remainder_y = 0.0;
+                    }
+                    self.scroll_remainder_y += dy;
+                    let steps = (self.scroll_remainder_y / ch).trunc() as i32;
+                    self.scroll_remainder_y -= steps as f32 * ch;
+                    steps
                 } else {
                     0
                 }
@@ -499,13 +589,14 @@ impl TerminalView {
             return;
         }
         if !event.modifiers.shift {
-            let (col, row) = self.pixel_to_cell(event.position);
+            let (col, row) = self.pixel_to_cell(event.position, cx);
             let kind = if lines > 0 {
                 MouseEventKind::ScrollUp
             } else {
                 MouseEventKind::ScrollDown
             };
-            if self.terminal.read(cx).report_mouse(
+            let term = self.terminal.read(cx);
+            if term.report_mouse(
                 kind,
                 col,
                 row,
@@ -513,6 +604,16 @@ impl TerminalView {
                 event.modifiers.alt,
                 event.modifiers.control,
             ) {
+                for _ in 1..lines.unsigned_abs().min(5) {
+                    let _ = term.report_mouse(
+                        kind,
+                        col,
+                        row,
+                        event.modifiers.shift,
+                        event.modifiers.alt,
+                        event.modifiers.control,
+                    );
+                }
                 return;
             }
         }
@@ -523,9 +624,12 @@ impl TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        self.layout_state.focused.set(focused);
+        let was_focused = self.layout_state.focused.replace(focused);
+        if focused && !was_focused && self.style.cursor_blink {
+            let _ = self.layout_state.blink_wake_tx.try_send(());
+        }
         let bg = self.style.palette.background.opacity(self.style.opacity);
-        let display_offset = self.terminal.read(cx).term().lock().grid().display_offset();
+        let display_offset = self.terminal.read(cx).display_offset();
         let jump_bottom = (display_offset > 0).then(|| {
             let fg = self.style.palette.foreground;
             let accent = self.style.palette.ansi[4];
@@ -548,12 +652,7 @@ impl Render for TerminalView {
                 .child(format!("↓ Bottom ({display_offset})"))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|view, _, _, cx| {
-                    view.terminal.update(cx, |t, cx| {
-                        t.term()
-                            .lock()
-                            .scroll_display(alacritty_terminal::grid::Scroll::Bottom);
-                        cx.notify();
-                    });
+                    view.terminal.update(cx, |t, cx| t.scroll_to_bottom(cx));
                 }))
         });
 
@@ -604,6 +703,7 @@ impl Render for TerminalView {
     }
 }
 
+#[derive(Clone)]
 struct BgRect {
     row: usize,
     col_start: usize,
@@ -685,51 +785,90 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let retired = self.terminal.update(cx, |term, _| term.take_retired_images());
-        for img in retired {
-            let _ = window.drop_image(img);
+        if !self.terminal.read(cx).retired_images_is_empty() {
+            let retired = self.terminal.update(cx, |term, _| term.take_retired_images());
+            for img in retired {
+                let _ = window.drop_image(img);
+            }
         }
 
         let text_system = window.text_system();
-        let resolved_family = resolve_monospace_family(&self.style.font_family, text_system);
         let font_size = px(self.style.font_size);
-        static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
-        let fallbacks = FALLBACKS
-            .get_or_init(|| {
-                FontFallbacks::from_fonts(vec![
-                    "Menlo".to_string(),
-                    "Monaco".to_string(),
-                    "Apple Symbols".to_string(),
-                    "Apple Color Emoji".to_string(),
-                ])
-            })
-            .clone();
-        let features = if self.style.ligatures {
-            FontFeatures::default()
-        } else {
-            FontFeatures::disable_ligatures()
+        let font_size_bits = f32::from(font_size).to_bits();
+        let font_key = FontCacheKey {
+            family: self.style.font_family.clone(),
+            font_size_bits,
+            line_height_bits: self.style.line_height.to_bits(),
+            ligatures: self.style.ligatures,
         };
-        let base_font = Font {
-            family: resolved_family,
-            features,
-            fallbacks: Some(fallbacks),
-            weight: FontWeight::NORMAL,
-            style: FontStyle::Normal,
-        };
-        let mut bold_font = base_font.clone();
-        bold_font.weight = FontWeight::BOLD;
-        let mut italic_font = base_font.clone();
-        italic_font.style = FontStyle::Italic;
-        let mut bold_italic_font = bold_font.clone();
-        bold_italic_font.style = FontStyle::Italic;
 
-        let font_id = text_system.resolve_font(&base_font);
-        let cell_width = text_system
-            .advance(font_id, font_size, 'm')
-            .map(|adv| adv.width)
-            .unwrap_or_else(|_| px(self.style.font_size * 0.6))
-            .max(px(6.0));
-        let cell_height = px((self.style.font_size * self.style.line_height).ceil().max(8.0));
+        let (resolved_family, base_font, bold_font, italic_font, bold_italic_font, cell_width, cell_height) = {
+            let mut fonts_ref = self.layout_state.fonts.borrow_mut();
+            let rebuild = fonts_ref
+                .as_ref()
+                .is_none_or(|cached| cached.key != font_key);
+            if rebuild {
+                let resolved_family = resolve_monospace_family(&self.style.font_family, text_system);
+                static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
+                let fallbacks = FALLBACKS
+                    .get_or_init(|| {
+                        FontFallbacks::from_fonts(vec![
+                            "Menlo".to_string(),
+                            "Monaco".to_string(),
+                            "Apple Symbols".to_string(),
+                            "Apple Color Emoji".to_string(),
+                        ])
+                    })
+                    .clone();
+                let features = if self.style.ligatures {
+                    FontFeatures::default()
+                } else {
+                    FontFeatures::disable_ligatures()
+                };
+                let base = Font {
+                    family: resolved_family.clone(),
+                    features,
+                    fallbacks: Some(fallbacks),
+                    weight: FontWeight::NORMAL,
+                    style: FontStyle::Normal,
+                };
+                let mut bold = base.clone();
+                bold.weight = FontWeight::BOLD;
+                let mut italic = base.clone();
+                italic.style = FontStyle::Italic;
+                let mut bold_italic = bold.clone();
+                bold_italic.style = FontStyle::Italic;
+
+                let font_id = text_system.resolve_font(&base);
+                let cell_width = text_system
+                    .advance(font_id, font_size, 'm')
+                    .map(|adv| adv.width)
+                    .unwrap_or_else(|_| px(self.style.font_size * 0.6))
+                    .max(px(6.0));
+                let cell_height = px((self.style.font_size * self.style.line_height).ceil().max(8.0));
+
+                *fonts_ref = Some(CachedFonts {
+                    key: font_key,
+                    resolved_family,
+                    base,
+                    bold,
+                    italic,
+                    bold_italic,
+                    cell_width,
+                    cell_height,
+                });
+            }
+            let c = fonts_ref.as_ref().unwrap();
+            (
+                c.resolved_family.clone(),
+                c.base.clone(),
+                c.bold.clone(),
+                c.italic.clone(),
+                c.bold_italic.clone(),
+                c.cell_width,
+                c.cell_height,
+            )
+        };
         let padding = px(self.style.padding);
 
         // Save bounds & metrics lock-free for mouse hit-testing.
@@ -747,277 +886,382 @@ impl Element for TerminalElement {
             let inner_h = (bounds.size.height - padding * 2.0).max(cell_height);
             let cols = (inner_w / cell_width).floor().max(2.0) as usize;
             let rows_count = (inner_h / cell_height).floor().max(1.0) as usize;
+            let cw_u16 = f32::from(cell_width).round() as u16;
+            let ch_u16 = f32::from(cell_height).round() as u16;
 
-            self.terminal.update(cx, |term, _| {
-                term.resize(
-                    cols,
-                    rows_count,
-                    f32::from(cell_width).round() as u16,
-                    f32::from(cell_height).round() as u16,
-                );
-            });
+            if self.terminal.read(cx).needs_resize(cols, rows_count, cw_u16, ch_u16) {
+                self.terminal.update(cx, |term, _| {
+                    term.resize(cols, rows_count, cw_u16, ch_u16);
+                });
+            }
         }
 
         let term_ref = self.terminal.read(cx);
         let term_arc = term_ref.term().clone();
         let palette = &self.style.palette;
+        let style_key = hash_style_key(font_size_bits, &resolved_family, self.style.ligatures, palette);
         let mut bg_rects: Vec<BgRect> = Vec::with_capacity(16);
         let mut shaped_rows = Vec::new();
 
         let (display_offset, history_size, screen_lines, cursor) = PREPAINT_SCRATCH.with(|cell| {
-        let guard = term_arc.lock();
-        let content = guard.renderable_content();
-        let display_offset = content.display_offset as i32;
-        let selection = content.selection;
-        let history_size = guard.grid().history_size();
-        let screen_lines = guard.grid().screen_lines();
-        let screen_cols = guard.grid().columns();
-        shaped_rows.reserve(screen_lines);
-        let mut scratch = cell.borrow_mut();
-        if scratch.row_texts.len() < screen_lines {
-            scratch
-                .row_texts
-                .resize_with(screen_lines, || String::with_capacity(screen_cols));
-            scratch.row_runs.resize_with(screen_lines, Vec::new);
-        } else {
-            scratch.row_texts.truncate(screen_lines);
-            scratch.row_runs.truncate(screen_lines);
-        }
-        for s in &mut scratch.row_texts {
-            s.clear();
-        }
-        for r in &mut scratch.row_runs {
-            r.clear();
-        }
-        let PrepaintScratch {
-            row_texts,
-            row_runs,
-        } = &mut *scratch;
+            let mut scratch = cell.borrow_mut();
+            let mut cached_rows = self.layout_state.cached_rows.borrow_mut();
 
-        for indexed in content.display_iter {
-            let row_i = indexed.point.line.0 + display_offset;
-            if row_i < 0 || row_i as usize >= screen_lines {
-                continue;
+            let mut guard = term_arc.lock();
+            let screen_lines = guard.grid().screen_lines();
+            let screen_cols = guard.grid().columns();
+            let display_offset = guard.grid().display_offset() as i32;
+            let history_size = guard.grid().history_size();
+
+            scratch.damaged.clear();
+            scratch.damaged.resize(screen_lines, false);
+            scratch.dirty_indices.clear();
+
+            let mut full_damage = cached_rows.len() != screen_lines
+                || self.layout_state.last_dims.get() != (screen_lines, screen_cols)
+                || self.layout_state.last_display_offset.get() != display_offset
+                || self.layout_state.last_style_key.get() != style_key;
+
+            match guard.damage() {
+                TermDamage::Full => {
+                    full_damage = true;
+                }
+                TermDamage::Partial(iter) => {
+                    if !full_damage {
+                        for bound in iter {
+                            if bound.line < screen_lines {
+                                scratch.damaged[bound.line] = true;
+                            }
+                        }
+                    }
+                }
             }
-            let row = row_i as usize;
-            let col = indexed.point.column.0;
-            let cell = indexed.cell;
+            guard.reset_damage();
 
-            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                continue;
+            let content = guard.renderable_content();
+            let selection = content.selection;
+            let cursor_point = content.cursor.point;
+            let cursor_shape = content.cursor.shape;
+
+            let prev_sel = self.layout_state.last_selection.get();
+            if !full_damage && prev_sel != selection {
+                for sel in [prev_sel, selection].into_iter().flatten() {
+                    let s_row = (sel.start.line.0 + display_offset).clamp(0, screen_lines as i32) as usize;
+                    let e_row = (sel.end.line.0 + display_offset)
+                        .clamp(-1, screen_lines.saturating_sub(1) as i32);
+                    if e_row >= 0 {
+                        let end_r = (e_row as usize).min(screen_lines.saturating_sub(1));
+                        if s_row <= end_r {
+                            scratch.damaged[s_row..=end_r].fill(true);
+                        }
+                    }
+                }
             }
 
-            let mut fg = palette.resolve(cell.fg);
-            let mut bg = if cell.bg == Color::Named(NamedColor::Background) {
-                None
+            let cur_cursor_state = (cursor_point.line.0, cursor_point.column.0, cursor_shape);
+            let prev_cursor_state = self.layout_state.last_cursor.get();
+            if !full_damage
+                && selection.is_some()
+                && (cursor_shape == CursorShape::Block || prev_cursor_state.2 == CursorShape::Block)
+                && cur_cursor_state != prev_cursor_state
+            {
+                for line_0 in [prev_cursor_state.0, cur_cursor_state.0] {
+                    let r = line_0 + display_offset;
+                    if r >= 0 && (r as usize) < screen_lines {
+                        scratch.damaged[r as usize] = true;
+                    }
+                }
+            }
+
+            let scratch = &mut *scratch;
+            if full_damage {
+                cached_rows.resize_with(screen_lines, CachedRow::default);
+                scratch.dirty_indices.extend(0..screen_lines);
             } else {
-                Some(palette.resolve(cell.bg))
+                let damaged = &scratch.damaged;
+                let dirty_indices = &mut scratch.dirty_indices;
+                for (r, &is_dirty) in damaged.iter().enumerate() {
+                    if is_dirty {
+                        dirty_indices.push(r);
+                    }
+                }
+            }
+
+            let dirty_count = scratch.dirty_indices.len();
+            if scratch.row_texts.len() < dirty_count {
+                scratch
+                    .row_texts
+                    .resize_with(dirty_count, || String::with_capacity(screen_cols));
+                scratch.row_runs.resize_with(dirty_count, Vec::new);
+                scratch.row_bgs.resize_with(dirty_count, Vec::new);
+            }
+            for idx in 0..dirty_count {
+                scratch.row_texts[idx].clear();
+                scratch.row_runs[idx].clear();
+                scratch.row_bgs[idx].clear();
+            }
+
+            {
+                let grid = guard.grid();
+                let top_line = grid.topmost_line().0;
+                let bottom_line = grid.bottommost_line().0;
+
+                let dirty_indices = &scratch.dirty_indices;
+                let row_texts = &mut scratch.row_texts;
+                let row_runs = &mut scratch.row_runs;
+                let row_bgs_all = &mut scratch.row_bgs;
+
+                for (slot, &row) in dirty_indices.iter().enumerate() {
+                    let line_i = row as i32 - display_offset;
+                    if line_i < top_line || line_i > bottom_line {
+                        continue;
+                    }
+                    let grid_line = Line(line_i);
+                    let grid_row = &grid[grid_line];
+                    let text_buf = &mut row_texts[slot];
+                    let runs = &mut row_runs[slot];
+                    let row_bgs = &mut row_bgs_all[slot];
+                    let mut last_font_variant: u8 = u8::MAX;
+
+                    for col in 0..screen_cols {
+                        let cell = &grid_row[Column(col)];
+                        if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                            continue;
+                        }
+
+                        let mut fg = palette.resolve(cell.fg);
+                        let mut bg = if cell.bg == Color::Named(NamedColor::Background) {
+                            None
+                        } else {
+                            Some(palette.resolve(cell.bg))
+                        };
+
+                        if cell.flags.contains(Flags::INVERSE) {
+                            let old_fg = fg;
+                            fg = bg.unwrap_or(palette.background);
+                            bg = Some(old_fg);
+                        }
+                        if cell.flags.contains(Flags::DIM) {
+                            fg = fg.opacity(0.65);
+                        }
+
+                        if let Some(sel) = selection.as_ref() {
+                            let indexed = alacritty_terminal::grid::Indexed {
+                                point: TermPoint::new(grid_line, Column(col)),
+                                cell,
+                            };
+                            if sel.contains_cell(&indexed, cursor_point, cursor_shape) {
+                                bg = Some(palette.selection);
+                            }
+                        }
+
+                        let is_wide = cell.flags.contains(Flags::WIDE_CHAR);
+                        if let Some(bg_color) = bg {
+                            let width_cols = if is_wide { 2 } else { 1 };
+                            if let Some(last) = row_bgs.last_mut()
+                                && last.col_start + last.col_count == col
+                                && last.color == bg_color
+                            {
+                                last.col_count += width_cols;
+                            } else {
+                                row_bgs.push(BgRect {
+                                    row,
+                                    col_start: col,
+                                    col_count: width_cols,
+                                    color: bg_color,
+                                });
+                            }
+                        }
+
+                        let start_len = text_buf.len();
+                        if cell.flags.contains(Flags::HIDDEN) || cell.c == '\0' {
+                            text_buf.push(' ');
+                            if is_wide {
+                                text_buf.push(' ');
+                            }
+                        } else {
+                            text_buf.push(cell.c);
+                        }
+                        if let Some(zw) = cell.zerowidth() {
+                            for &z in zw {
+                                text_buf.push(z);
+                            }
+                        }
+                        let byte_len = text_buf.len() - start_len;
+
+                        let is_bold = cell.flags.contains(Flags::BOLD);
+                        let is_italic = cell.flags.contains(Flags::ITALIC);
+                        let font_variant = (is_bold as u8) | ((is_italic as u8) << 1);
+
+                        let underline = if cell.flags.contains(Flags::UNDERLINE)
+                            || cell.flags.contains(Flags::DOUBLE_UNDERLINE)
+                            || cell.flags.contains(Flags::UNDERCURL)
+                        {
+                            Some(UnderlineStyle {
+                                color: Some(fg),
+                                thickness: px(1.0),
+                                wavy: cell.flags.contains(Flags::UNDERCURL),
+                            })
+                        } else {
+                            None
+                        };
+
+                        let strikethrough = if cell.flags.contains(Flags::STRIKEOUT) {
+                            Some(StrikethroughStyle {
+                                color: Some(fg),
+                                thickness: px(1.0),
+                            })
+                        } else {
+                            None
+                        };
+
+                        if let Some(last) = runs.last_mut()
+                            && last_font_variant == font_variant
+                            && last.color == fg
+                            && last.underline == underline
+                            && last.strikethrough == strikethrough
+                        {
+                            last.len += byte_len;
+                        } else {
+                            let font = match (is_bold, is_italic) {
+                                (false, false) => &base_font,
+                                (true, false) => &bold_font,
+                                (false, true) => &italic_font,
+                                (true, true) => &bold_italic_font,
+                            };
+                            last_font_variant = font_variant;
+                            runs.push(TextRun {
+                                len: byte_len,
+                                font: font.clone(),
+                                color: fg,
+                                background_color: None,
+                                underline,
+                                strikethrough,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let cursor = if self.cursor_visible
+                && cursor_shape != CursorShape::Hidden
+                && cursor_point.line.0 + display_offset >= 0
+                && ((cursor_point.line.0 + display_offset) as usize) < screen_lines
+            {
+                let shape = match cursor_shape {
+                    CursorShape::Block => match self.style.cursor_style {
+                        CursorStyleConfig::Block => CursorShape::Block,
+                        CursorStyleConfig::Beam => CursorShape::Beam,
+                        CursorStyleConfig::Underline => CursorShape::Underline,
+                    },
+                    other => other,
+                };
+                Some(CursorDraw {
+                    row: (cursor_point.line.0 + display_offset) as usize,
+                    col: cursor_point.column.0,
+                    shape: if self.focused {
+                        shape
+                    } else {
+                        CursorShape::HollowBlock
+                    },
+                    color: palette.cursor,
+                })
+            } else {
+                None
             };
 
-            if cell.flags.contains(Flags::INVERSE) {
-                let old_fg = fg;
-                fg = bg.unwrap_or(palette.background);
-                bg = Some(old_fg);
-            }
-            if cell.flags.contains(Flags::DIM) {
-                fg = fg.opacity(0.65);
-            }
+            drop(guard);
 
-            let is_selected = selection
-                .as_ref()
-                .is_some_and(|sel| sel.contains_cell(&indexed, content.cursor.point, content.cursor.shape));
-            if is_selected {
-                bg = Some(palette.selection);
-            }
+            // Shape only damaged rows outside the terminal mutex lock.
+            for slot in 0..dirty_count {
+                let row = scratch.dirty_indices[slot];
+                let cached = &mut cached_rows[row];
+                std::mem::swap(&mut cached.bg_rects, &mut scratch.row_bgs[slot]);
 
-            if let Some(bg_color) = bg {
-                let width_cols = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-                if let Some(last) = bg_rects.last_mut()
-                    && last.row == row
-                    && last.col_start + last.col_count == col
-                    && last.color == bg_color
-                {
-                    last.col_count += width_cols;
+                let text = scratch.row_texts[slot].as_str();
+                let runs = &mut scratch.row_runs[slot];
+                let trimmed_len = text.trim_end_matches(' ').len();
+                let has_decoration = runs
+                    .iter()
+                    .any(|r| r.underline.is_some() || r.strikethrough.is_some());
+                if trimmed_len == 0 && !has_decoration {
+                    cached.hash = 0;
+                    cached.line = None;
+                    continue;
+                }
+                let slice = if !has_decoration && trimmed_len < text.len() {
+                    let mut rem = text.len() - trimmed_len;
+                    while rem > 0 {
+                        if let Some(last) = runs.last_mut() {
+                            if last.len <= rem {
+                                rem -= last.len;
+                                runs.pop();
+                            } else {
+                                last.len -= rem;
+                                rem = 0;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    &text[..trimmed_len]
                 } else {
-                    bg_rects.push(BgRect {
+                    text
+                };
+                if slice.is_empty() || runs.is_empty() {
+                    cached.hash = 0;
+                    cached.line = None;
+                    continue;
+                }
+                let row_hash = hash_shaped_row(style_key, slice, runs);
+                if cached.hash != row_hash || cached.line.is_none() {
+                    let s: SharedString = SharedString::new(slice);
+                    let shaped = text_system.shape_line(s, font_size, runs, None);
+                    cached.hash = row_hash;
+                    cached.line = Some(shaped);
+                }
+            }
+
+            self.layout_state.last_dims.set((screen_lines, screen_cols));
+            self.layout_state.last_display_offset.set(display_offset);
+            self.layout_state.last_selection.set(selection);
+            self.layout_state.last_cursor.set(cur_cursor_state);
+            self.layout_state.last_style_key.set(style_key);
+
+            shaped_rows.reserve(screen_lines);
+            for (row, cached) in cached_rows.iter().enumerate() {
+                bg_rects.extend(cached.bg_rects.iter().cloned());
+                if let Some(ref line) = cached.line {
+                    shaped_rows.push(ShapedRow {
                         row,
-                        col_start: col,
-                        col_count: width_cols,
-                        color: bg_color,
+                        line: line.clone(),
                     });
                 }
             }
 
-            let ch = if cell.flags.contains(Flags::HIDDEN) || cell.c == '\0' {
-                ' '
-            } else {
-                cell.c
-            };
-            let start_len = row_texts[row].len();
-            row_texts[row].push(ch);
-            if let Some(zw) = cell.zerowidth() {
-                for &z in zw {
-                    row_texts[row].push(z);
-                }
-            }
-            let byte_len = row_texts[row].len() - start_len;
-
-            let is_bold = cell.flags.contains(Flags::BOLD);
-            let is_italic = cell.flags.contains(Flags::ITALIC);
-            let font = match (is_bold, is_italic) {
-                (false, false) => &base_font,
-                (true, false) => &bold_font,
-                (false, true) => &italic_font,
-                (true, true) => &bold_italic_font,
-            };
-
-            let underline = if cell.flags.contains(Flags::UNDERLINE)
-                || cell.flags.contains(Flags::DOUBLE_UNDERLINE)
-                || cell.flags.contains(Flags::UNDERCURL)
-            {
-                Some(UnderlineStyle {
-                    color: Some(fg),
-                    thickness: px(1.0),
-                    wavy: cell.flags.contains(Flags::UNDERCURL),
-                })
-            } else {
-                None
-            };
-
-            let strikethrough = if cell.flags.contains(Flags::STRIKEOUT) {
-                Some(StrikethroughStyle {
-                    color: Some(fg),
-                    thickness: px(1.0),
-                })
-            } else {
-                None
-            };
-
-            let runs = &mut row_runs[row];
-            if let Some(last) = runs.last_mut()
-                && last.color == fg
-                && last.font == *font
-                && last.underline == underline
-                && last.strikethrough == strikethrough
-            {
-                last.len += byte_len;
-            } else {
-                runs.push(TextRun {
-                    len: byte_len,
-                    font: font.clone(),
-                    color: fg,
-                    background_color: None,
-                    underline,
-                    strikethrough,
-                });
-            }
-        }
-
-        let cursor_point = content.cursor.point;
-        let cursor_row_i = cursor_point.line.0 + display_offset;
-        let cursor = if self.cursor_visible
-            && content.cursor.shape != CursorShape::Hidden
-            && cursor_row_i >= 0
-            && (cursor_row_i as usize) < screen_lines
-        {
-            let shape = match content.cursor.shape {
-                CursorShape::Block => match self.style.cursor_style {
-                    CursorStyleConfig::Block => CursorShape::Block,
-                    CursorStyleConfig::Beam => CursorShape::Beam,
-                    CursorStyleConfig::Underline => CursorShape::Underline,
-                },
-                other => other,
-            };
-            Some(CursorDraw {
-                row: cursor_row_i as usize,
-                col: cursor_point.column.0,
-                shape: if self.focused {
-                    shape
-                } else {
-                    CursorShape::HollowBlock
-                },
-                color: palette.cursor,
-            })
-        } else {
-            None
-        };
-
-        drop(guard);
-
-        // Overlay visible Cmd+F search match highlights.
-        for (idx, m) in self.search_matches.iter().enumerate() {
-            let row_i = m.line + display_offset;
-            if row_i >= 0 && (row_i as usize) < screen_lines && m.col_end > m.col_start {
-                let is_active = self.active_match == Some(idx);
-                let color = if is_active {
-                    crate::palette::hex_alpha(0xfab387, 0.55)
-                } else {
-                    crate::palette::hex_alpha(0xf9e2af, 0.30)
-                };
-                bg_rects.push(BgRect {
-                    row: row_i as usize,
-                    col_start: m.col_start,
-                    col_count: m.col_end - m.col_start,
-                    color,
-                });
-            }
-        }
-
-        let mut row_cache = self.layout_state.row_cache.borrow_mut();
-        if row_cache.len() != screen_lines {
-            row_cache.resize(screen_lines, None);
-        }
-        let font_size_bits = f32::from(font_size).to_bits();
-
-        for (row, (text, runs)) in row_texts.iter().zip(row_runs.iter_mut()).enumerate() {
-            let trimmed_len = text.trim_end_matches(' ').len();
-            let has_decoration = runs
-                .iter()
-                .any(|r| r.underline.is_some() || r.strikethrough.is_some());
-            if trimmed_len == 0 && !has_decoration {
-                row_cache[row] = None;
-                continue;
-            }
-            // Trim invisible trailing spaces from shaping when no underline/strikethrough is present,
-            // and keep `scratch.row_texts[row]` capacity allocated for the next frame.
-            let slice = if !has_decoration && trimmed_len < text.len() {
-                let mut rem = text.len() - trimmed_len;
-                while rem > 0 {
-                    if let Some(last) = runs.last_mut() {
-                        if last.len <= rem {
-                            rem -= last.len;
-                            runs.pop();
-                        } else {
-                            last.len -= rem;
-                            rem = 0;
-                        }
+            // Overlay visible Cmd+F search match highlights.
+            for (idx, m) in self.search_matches.iter().enumerate() {
+                let row_i = m.line + display_offset;
+                if row_i >= 0 && (row_i as usize) < screen_lines && m.col_end > m.col_start {
+                    let is_active = self.active_match == Some(idx);
+                    let color = if is_active {
+                        crate::palette::hex_alpha(0xfab387, 0.55)
                     } else {
-                        break;
-                    }
+                        crate::palette::hex_alpha(0xf9e2af, 0.30)
+                    };
+                    bg_rects.push(BgRect {
+                        row: row_i as usize,
+                        col_start: m.col_start,
+                        col_count: m.col_end - m.col_start,
+                        color,
+                    });
                 }
-                &text[..trimmed_len]
-            } else {
-                text.as_str()
-            };
-            if slice.is_empty() || runs.is_empty() {
-                row_cache[row] = None;
-                continue;
             }
-            let row_hash = hash_shaped_row(font_size_bits, &self.style.font_family, slice, runs);
-            let line = if let Some((cached_h, ref cached_line)) = row_cache[row]
-                && cached_h == row_hash
-            {
-                cached_line.clone()
-            } else {
-                let s: SharedString = SharedString::new(slice);
-                let shaped = text_system.shape_line(s, font_size, runs, None);
-                row_cache[row] = Some((row_hash, shaped.clone()));
-                shaped
-            };
-            shaped_rows.push(ShapedRow { row, line });
-        }
-        (display_offset, history_size, screen_lines, cursor)
+
+            (display_offset, history_size, screen_lines, cursor)
         });
+
+        term_ref.set_cached_display_offset(display_offset.max(0) as usize);
 
         // Snapshot visible inline images & animated GIFs.
         let now = Instant::now();
@@ -1262,12 +1506,35 @@ fn shell_escape_path(path: &std::path::Path) -> String {
     format!("'{escaped}'")
 }
 
-/// Fast non-cryptographic hash of a terminal row's text and style runs for `ShapedLine` caching.
-fn hash_shaped_row(font_size_bits: u32, family: &str, text: &str, runs: &[TextRun]) -> u64 {
+/// Hash font & palette parameters that affect shaped row appearance and cell colors.
+fn hash_style_key(
+    font_size_bits: u32,
+    family: &str,
+    ligatures: bool,
+    palette: &TerminalPalette,
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     font_size_bits.hash(&mut h);
     family.hash(&mut h);
+    ligatures.hash(&mut h);
+    for c in [palette.foreground, palette.background, palette.cursor, palette.selection]
+        .into_iter()
+        .chain(palette.ansi)
+    {
+        c.h.to_bits().hash(&mut h);
+        c.s.to_bits().hash(&mut h);
+        c.l.to_bits().hash(&mut h);
+        c.a.to_bits().hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Fast non-cryptographic hash of a terminal row's text and style runs for `ShapedLine` caching.
+fn hash_shaped_row(style_key: u64, text: &str, runs: &[TextRun]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    style_key.hash(&mut h);
     text.hash(&mut h);
     runs.len().hash(&mut h);
     for r in runs {

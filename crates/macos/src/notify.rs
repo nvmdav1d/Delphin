@@ -1,7 +1,7 @@
 //! macOS User Notifications (`UNUserNotificationCenter`) + click-to-focus delegate.
 //! Safely no-ops when launched outside a `.app` bundle (e.g. `cargo run`).
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -12,7 +12,8 @@ use objc2_user_notifications::{
     UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-static CLICK_TX: OnceLock<smol::channel::Sender<String>> = OnceLock::new();
+static CLICK_TX: Mutex<Option<smol::channel::Sender<String>>> = Mutex::new(None);
+static DELEGATE_INSTALLED: OnceLock<()> = OnceLock::new();
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -31,7 +32,9 @@ define_class!(
             completion_handler: &block2::DynBlock<dyn Fn()>,
         ) {
             let pane_id = response.notification().request().identifier().to_string();
-            if let Some(tx) = CLICK_TX.get() {
+            if let Ok(guard) = CLICK_TX.try_lock()
+                && let Some(tx) = guard.as_ref()
+            {
                 let _ = tx.try_send(pane_id);
             }
             completion_handler.call(());
@@ -55,18 +58,23 @@ pub fn is_bundled_app() -> bool {
 /// Returns a receiver that yields `pane_id` whenever the user clicks a Delphin notification.
 pub fn init_notifications() -> smol::channel::Receiver<String> {
     let (tx, rx) = smol::channel::unbounded();
-    let _ = CLICK_TX.set(tx);
+    if let Ok(mut guard) = CLICK_TX.lock() {
+        *guard = Some(tx);
+    }
 
     if !is_bundled_app() {
         return rx;
     }
 
     let center = UNUserNotificationCenter::currentNotificationCenter();
-    if let Some(mtm) = MainThreadMarker::new() {
+    if DELEGATE_INSTALLED.get().is_none()
+        && let Some(mtm) = MainThreadMarker::new()
+    {
         let delegate = DelphinNotificationDelegate::new(mtm);
         let proto = ProtocolObject::from_ref(&*delegate);
         center.setDelegate(Some(proto));
         std::mem::forget(delegate);
+        let _ = DELEGATE_INSTALLED.set(());
     }
 
     let opts = UNAuthorizationOptions::Alert

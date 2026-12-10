@@ -169,15 +169,27 @@ struct AgyUsageBucketRaw {
 /// Parse the JSON output from `agy usage --json`.
 pub fn parse_agy_usage_json(raw: &str, now_secs: u64) -> Result<AgyQuotaSnapshot, String> {
     let trimmed = raw.trim();
-    let json_slice = trimmed
+    let env: AgyUsageEnvelope = if let Ok(parsed) = serde_json::from_str::<AgyUsageEnvelope>(trimmed)
+        && parsed.command.is_some()
+    {
+        parsed
+    } else if let Some(parsed) = trimmed
         .lines()
         .rev()
-        .find(|line| line.trim_start().starts_with('{'))
-        .or_else(|| trimmed.find('{').map(|idx| &trimmed[idx..]))
-        .ok_or_else(|| "no JSON payload in agy usage output".to_string())?;
-
-    let env: AgyUsageEnvelope =
-        serde_json::from_str(json_slice).map_err(|e| format!("invalid agy usage JSON: {e}"))?;
+        .filter(|line| line.trim_start().starts_with('{'))
+        .find_map(|line| {
+            serde_json::from_str::<AgyUsageEnvelope>(line)
+                .ok()
+                .filter(|env| env.command.is_some())
+        })
+    {
+        parsed
+    } else if let Some(idx) = trimmed.find('{') {
+        serde_json::from_str::<AgyUsageEnvelope>(&trimmed[idx..])
+            .map_err(|e| format!("invalid agy usage JSON: {e}"))?
+    } else {
+        return Err("no JSON payload in agy usage output".to_string());
+    };
     let raw_groups = env
         .command
         .and_then(|c| c.data)
@@ -389,7 +401,9 @@ impl AgyUsageSnapshot {
 
 struct CachedTranscript {
     file_len: u64,
+    parsed_offset: u64,
     mtime_secs: u64,
+    recent_turns_1m: Vec<(u64, u64)>,
     usage: AgyConversationUsage,
 }
 
@@ -403,6 +417,8 @@ pub struct AgyUsageTracker {
     opencode_db_stamp: (u64, u64),
     snapshot: AgyUsageSnapshot,
     last_scan: Option<Instant>,
+    last_preferred_session_id: Option<String>,
+    has_built_snapshot: bool,
 }
 
 impl AgyUsageTracker {
@@ -420,6 +436,8 @@ impl AgyUsageTracker {
             opencode_db_stamp: (0, 0),
             snapshot: AgyUsageSnapshot::default(),
             last_scan: None,
+            last_preferred_session_id: None,
+            has_built_snapshot: false,
         }
     }
 
@@ -438,6 +456,8 @@ impl AgyUsageTracker {
             opencode_db_stamp: (0, 0),
             snapshot: AgyUsageSnapshot::default(),
             last_scan: None,
+            last_preferred_session_id: None,
+            has_built_snapshot: false,
         }
     }
 
@@ -469,7 +489,10 @@ impl AgyUsageTracker {
             changed = true;
         }
 
-        if changed || self.snapshot.active.is_none() {
+        let preferred_changed = self.last_preferred_session_id.as_deref() != preferred_session_id;
+        if changed || preferred_changed || !self.has_built_snapshot {
+            self.last_preferred_session_id = preferred_session_id.map(str::to_string);
+            self.has_built_snapshot = true;
             self.rebuild_snapshot(preferred_session_id, now_secs);
         }
         changed
@@ -484,71 +507,90 @@ impl AgyUsageTracker {
             };
 
             for entry in entries.flatten() {
-            let conv_id = entry.file_name().to_string_lossy().into_owned();
-            let transcript_path = entry
-                .path()
-                .join(".system_generated")
-                .join("logs")
-                .join("transcript.jsonl");
-            let Ok(meta) = fs::metadata(&transcript_path) else {
-                continue;
-            };
-            let file_len = meta.len();
-            let mtime_secs = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
+                let conv_id = entry.file_name().to_string_lossy().into_owned();
+                let transcript_path = entry
+                    .path()
+                    .join(".system_generated")
+                    .join("logs")
+                    .join("transcript.jsonl");
+                let Ok(meta) = fs::metadata(&transcript_path) else {
+                    continue;
+                };
+                let file_len = meta.len();
+                let mtime_secs = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
 
-            // Skip old conversations (>48h) unless already cached to keep startup & memory lean.
-            if now_secs.saturating_sub(mtime_secs) > 2 * 86_400 && !self.cache.contains_key(&conv_id) {
-                continue;
-            }
-
-            if let Some(cached) = self.cache.get_mut(&conv_id) {
-                if cached.file_len == file_len && cached.mtime_secs == mtime_secs {
-                    let still_hot = now_secs.saturating_sub(cached.mtime_secs) <= 5;
-                    if cached.usage.is_running && !still_hot {
-                        cached.usage.is_running = false;
-                        changed = true;
-                    }
+                // Skip old conversations (>48h) unless already cached to keep startup & memory lean.
+                if now_secs.saturating_sub(mtime_secs) > 2 * 86_400
+                    && !self.cache.contains_key(&conv_id)
+                {
                     continue;
                 }
-                if file_len > cached.file_len {
-                    // Incremental tail-parse from previous byte offset.
-                    if parse_transcript_into(
-                        &transcript_path,
-                        cached.file_len,
-                        now_secs,
-                        &mut cached.usage,
-                    ) {
-                        cached.file_len = file_len;
-                        cached.mtime_secs = mtime_secs;
-                        cached.usage.updated_unix_secs = mtime_secs;
-                        if now_secs.saturating_sub(mtime_secs) <= 5 {
-                            cached.usage.is_running = true;
+
+                if let Some(cached) = self.cache.get_mut(&conv_id) {
+                    if prune_recent_1m(cached, now_secs) {
+                        changed = true;
+                    }
+                    if cached.file_len == file_len && cached.mtime_secs == mtime_secs {
+                        let still_hot = now_secs.saturating_sub(cached.mtime_secs) <= 5;
+                        if cached.usage.is_running && !still_hot {
+                            cached.usage.is_running = false;
+                            changed = true;
                         }
-                        changed = true;
+                        continue;
                     }
-                    continue;
+                    if file_len >= cached.parsed_offset && file_len >= cached.file_len {
+                        let mut recent_turns = std::mem::take(&mut cached.recent_turns_1m);
+                        if let Some(new_offset) = parse_transcript_into(
+                            &transcript_path,
+                            cached.parsed_offset,
+                            now_secs,
+                            &mut cached.usage,
+                            &mut recent_turns,
+                        ) {
+                            cached.file_len = file_len;
+                            cached.parsed_offset = new_offset;
+                            cached.mtime_secs = mtime_secs;
+                            cached.usage.updated_unix_secs = mtime_secs;
+                            cached.recent_turns_1m = recent_turns;
+                            prune_recent_1m(cached, now_secs);
+                            if now_secs.saturating_sub(mtime_secs) <= 5 {
+                                cached.usage.is_running = true;
+                            }
+                            changed = true;
+                        } else {
+                            cached.recent_turns_1m = recent_turns;
+                        }
+                        continue;
+                    }
                 }
-            }
 
-            if let Some(mut usage) = parse_transcript(&transcript_path, &conv_id, mtime_secs, now_secs) {
-                if now_secs.saturating_sub(mtime_secs) <= 5 {
-                    usage.is_running = true;
-                }
-                self.cache.insert(
-                    conv_id,
-                    CachedTranscript {
+                let mut recent_turns = Vec::new();
+                if let Some((mut usage, parsed_offset)) = parse_transcript_with_offset(
+                    &transcript_path,
+                    &conv_id,
+                    mtime_secs,
+                    now_secs,
+                    &mut recent_turns,
+                ) {
+                    if now_secs.saturating_sub(mtime_secs) <= 5 {
+                        usage.is_running = true;
+                    }
+                    let mut entry = CachedTranscript {
                         file_len,
+                        parsed_offset,
                         mtime_secs,
+                        recent_turns_1m: recent_turns,
                         usage,
-                    },
-                );
-                changed = true;
-            }
+                    };
+                    prune_recent_1m(&mut entry, now_secs);
+                    self.cache.insert(conv_id, entry);
+                    changed = true;
+                }
             }
         }
 
@@ -605,10 +647,13 @@ impl AgyUsageTracker {
                     }
                     continue;
                 }
-                if file_len > cached.file_len
-                    && parse_claude_transcript_into(&path, cached.file_len, &mut cached.usage)
+                if file_len >= cached.parsed_offset
+                    && file_len >= cached.file_len
+                    && let Some(new_offset) =
+                        parse_claude_transcript_into(&path, cached.parsed_offset, &mut cached.usage)
                 {
                     cached.file_len = file_len;
+                    cached.parsed_offset = new_offset;
                     cached.mtime_secs = mtime_secs;
                     cached.usage.updated_unix_secs = mtime_secs;
                     cached.usage.is_running = now_secs.saturating_sub(mtime_secs) <= 5;
@@ -617,13 +662,17 @@ impl AgyUsageTracker {
                 }
             }
 
-            if let Some(mut usage) = parse_claude_transcript(&path, &sid, mtime_secs) {
+            if let Some((mut usage, parsed_offset)) =
+                parse_claude_transcript_with_offset(&path, &sid, mtime_secs)
+            {
                 usage.is_running = now_secs.saturating_sub(mtime_secs) <= 5;
                 self.claude_cache.insert(
                     sid,
                     CachedTranscript {
                         file_len,
+                        parsed_offset,
                         mtime_secs,
+                        recent_turns_1m: Vec::new(),
                         usage,
                     },
                 );
@@ -680,6 +729,7 @@ impl AgyUsageTracker {
     }
 
     fn rebuild_snapshot(&mut self, preferred_session_id: Option<&str>, now_secs: u64) {
+        const MAX_CACHED_AGY: usize = 64;
         let mut list: Vec<AgyConversationUsage> =
             self.cache.values().map(|c| c.usage.clone()).collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.updated_unix_secs));
@@ -703,13 +753,18 @@ impl AgyUsageTracker {
             .and_then(|id| list.iter().find(|u| u.conversation_id == id).cloned())
             .or_else(|| list.first().cloned());
 
-        list.truncate(8);
-        if self.cache.len() > 8 {
-            let keep: std::collections::HashSet<String> =
-                list.iter().map(|u| u.conversation_id.clone()).collect();
+        // Keep up to MAX_CACHED_AGY entries in cache so rolling 5h/24h totals don't thrash
+        // disk re-parsing when more than 8 conversations exist.
+        if self.cache.len() > MAX_CACHED_AGY {
+            let keep: std::collections::HashSet<String> = list
+                .iter()
+                .take(MAX_CACHED_AGY)
+                .map(|u| u.conversation_id.clone())
+                .collect();
             self.cache.retain(|id, _| keep.contains(id));
             self.cache.shrink_to_fit();
         }
+        list.truncate(8);
 
         // Claude Code snapshot
         let mut claude_recent: Vec<AgyConversationUsage> =
@@ -751,6 +806,19 @@ impl AgyUsageTracker {
             opencode_rolling_5h: oc_5h,
             opencode_rolling_24h: oc_24h,
         };
+    }
+}
+
+fn prune_recent_1m(cached: &mut CachedTranscript, now_secs: u64) -> bool {
+    let before_len = cached.recent_turns_1m.len();
+    cached
+        .recent_turns_1m
+        .retain(|&(ts, _)| now_secs.saturating_sub(ts) <= 60);
+    if cached.recent_turns_1m.len() != before_len {
+        cached.usage.recent_tokens_1m = cached.recent_turns_1m.iter().map(|&(_, t)| t).sum();
+        true
+    } else {
+        false
     }
 }
 
@@ -798,8 +866,9 @@ fn extract_user_prompt_preview(content: &str) -> Option<String> {
         content
     };
     let line = inner.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let mut s: String = line.chars().take(54).collect();
-    if line.chars().count() > 54 {
+    let mut chars = line.chars();
+    let mut s: String = chars.by_ref().take(54).collect();
+    if chars.next().is_some() {
         s.push('…');
     }
     Some(s)
@@ -811,6 +880,18 @@ pub fn parse_transcript(
     mtime_secs: u64,
     now_secs: u64,
 ) -> Option<AgyConversationUsage> {
+    let mut recent = Vec::new();
+    parse_transcript_with_offset(path, conv_id, mtime_secs, now_secs, &mut recent)
+        .map(|(usage, _)| usage)
+}
+
+fn parse_transcript_with_offset(
+    path: &Path,
+    conv_id: &str,
+    mtime_secs: u64,
+    now_secs: u64,
+    recent_turns: &mut Vec<(u64, u64)>,
+) -> Option<(AgyConversationUsage, u64)> {
     let short_id: String = conv_id.chars().take(8).collect();
     let mut usage = AgyConversationUsage {
         agent: AgentKind::Agy,
@@ -830,7 +911,8 @@ pub fn parse_transcript(
         updated_unix_secs: mtime_secs,
     };
 
-    if !parse_transcript_into(path, 0, now_secs, &mut usage) || usage.turns == 0 {
+    let offset = parse_transcript_into(path, 0, now_secs, &mut usage, recent_turns)?;
+    if usage.turns == 0 {
         return None;
     }
 
@@ -841,7 +923,7 @@ pub fn parse_transcript(
         usage.model = "agy".to_string();
     }
     usage.context_limit = model_context_limit(&usage.model);
-    Some(usage)
+    Some((usage, offset))
 }
 
 fn parse_transcript_into(
@@ -849,31 +931,41 @@ fn parse_transcript_into(
     start_offset: u64,
     now_secs: u64,
     usage: &mut AgyConversationUsage,
-) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
+    recent_turns: &mut Vec<(u64, u64)>,
+) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
     if start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_err() {
-        return false;
+        return None;
     }
     let mut reader = BufReader::new(file);
     let mut line = String::new();
+    let mut offset = start_offset;
 
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+    loop {
+        let n = reader.read_line(&mut line).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        // Do not advance past a partial line that hasn't been newline-terminated yet.
+        if !line.ends_with('\n') {
+            break;
+        }
+        offset += n as u64;
+
         let maybe_user = usage.title.is_empty() && line.contains("\"USER\"");
         let maybe_tokens = line.contains("input_tokens") || line.contains("output_tokens");
         if !maybe_user && !maybe_tokens {
             line.clear();
-        if line.capacity() > 64 * 1024 {
-            line.shrink_to(4096);
-        }
+            if line.capacity() > 64 * 1024 {
+                line.shrink_to(4096);
+            }
             continue;
         }
         let Ok(row) = serde_json::from_str::<TranscriptRow>(&line) else {
             line.clear();
-        if line.capacity() > 64 * 1024 {
-            line.shrink_to(4096);
-        }
+            if line.capacity() > 64 * 1024 {
+                line.shrink_to(4096);
+            }
             continue;
         };
         line.clear();
@@ -911,10 +1003,12 @@ fn parse_transcript_into(
             && let Some(ts_secs) = parse_rfc3339_unix(ts)
             && now_secs.saturating_sub(ts_secs) <= 60
         {
-            usage.recent_tokens_1m += inp + out;
+            let tok = inp + out;
+            recent_turns.push((ts_secs, tok));
+            usage.recent_tokens_1m += tok;
         }
     }
-    true
+    Some(offset)
 }
 
 /// Known context window limits by model prefix.
@@ -941,6 +1035,14 @@ pub fn parse_claude_transcript(
     session_id: &str,
     mtime_secs: u64,
 ) -> Option<AgyConversationUsage> {
+    parse_claude_transcript_with_offset(path, session_id, mtime_secs).map(|(u, _)| u)
+}
+
+fn parse_claude_transcript_with_offset(
+    path: &Path,
+    session_id: &str,
+    mtime_secs: u64,
+) -> Option<(AgyConversationUsage, u64)> {
     let short_id: String = session_id.chars().take(8).collect();
     let mut usage = AgyConversationUsage {
         agent: AgentKind::Claude,
@@ -960,9 +1062,8 @@ pub fn parse_claude_transcript(
         updated_unix_secs: mtime_secs,
     };
 
-    if !parse_claude_transcript_into(path, 0, &mut usage)
-        || (usage.turns == 0 && usage.cost_usd.is_none())
-    {
+    let offset = parse_claude_transcript_into(path, 0, &mut usage)?;
+    if usage.turns == 0 && usage.cost_usd.is_none() {
         return None;
     }
 
@@ -973,33 +1074,63 @@ pub fn parse_claude_transcript(
         usage.model = "claude".to_string();
     }
     usage.context_limit = model_context_limit(&usage.model).max(usage.context_tokens);
-    Some(usage)
+    Some((usage, offset))
+}
+
+fn extract_claude_user_text(msg: &serde_json::Value) -> Option<&str> {
+    let content = msg.get("content")?;
+    if let Some(s) = content.as_str() {
+        return Some(s);
+    }
+    let arr = content.as_array()?;
+    for item in arr {
+        if item.get("type").and_then(|v| v.as_str()) == Some("text")
+            && let Some(text) = item.get("text").and_then(|v| v.as_str())
+        {
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn parse_claude_transcript_into(
     path: &Path,
     start_offset: u64,
     usage: &mut AgyConversationUsage,
-) -> bool {
-    let Ok(mut file) = File::open(path) else {
-        return false;
-    };
+) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
     if start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_err() {
-        return false;
+        return None;
     }
     let mut reader = BufReader::new(file);
     let mut line = String::new();
+    let mut offset = start_offset;
 
-    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+    loop {
+        let n = reader.read_line(&mut line).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        if !line.ends_with('\n') {
+            break;
+        }
+        offset += n as u64;
+
         let maybe = line.contains("\"assistant\"")
             || line.contains("\"cost-state\"")
             || (usage.title.is_empty() && (line.contains("\"user\"") || line.contains("\"lastPrompt\"")));
         if !maybe {
             line.clear();
+            if line.capacity() > 64 * 1024 {
+                line.shrink_to(4096);
+            }
             continue;
         }
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
             line.clear();
+            if line.capacity() > 64 * 1024 {
+                line.shrink_to(4096);
+            }
             continue;
         };
         line.clear();
@@ -1023,10 +1154,8 @@ fn parse_claude_transcript_into(
                 }
             }
             "user" if usage.title.is_empty() => {
-                if let Some(content) = val
-                    .get("message")
-                    .and_then(|m| m.get("content"))
-                    .and_then(|c| c.as_str())
+                if let Some(msg) = val.get("message")
+                    && let Some(content) = extract_claude_user_text(msg)
                     && let Some(preview) = extract_user_prompt_preview(content)
                 {
                     usage.title = preview;
@@ -1072,7 +1201,7 @@ fn parse_claude_transcript_into(
             _ => {}
         }
     }
-    true
+    Some(offset)
 }
 
 #[derive(Deserialize)]
@@ -1121,6 +1250,8 @@ fn query_opencode_sessions(db_path: &Path, now_secs: u64) -> Option<Vec<AgyConve
         );
         let Ok(out) = Command::new("sqlite3")
             .arg("-readonly")
+            .arg("-cmd")
+            .arg(".timeout 200")
             .arg("-json")
             .arg(db_path)
             .arg(&sql)
@@ -1202,9 +1333,18 @@ fn now_unix_secs() -> u64 {
         .as_secs()
 }
 
-/// Minimal UTC RFC3339 (`YYYY-MM-DDTHH:MM:SSZ`) -> unix seconds parser (no chrono dep needed).
+/// Minimal RFC3339 (`YYYY-MM-DDTHH:MM:SS[Z|+HH:MM|-HH:MM]`) -> unix seconds parser (no chrono dep needed).
 fn parse_rfc3339_unix(s: &str) -> Option<u64> {
     if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || !matches!(bytes.get(10), Some(b'T' | b't' | b' '))
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
         return None;
     }
     let year: i64 = s.get(0..4)?.parse().ok()?;
@@ -1214,6 +1354,35 @@ fn parse_rfc3339_unix(s: &str) -> Option<u64> {
     let min: i64 = s.get(14..16)?.parse().ok()?;
     let sec: i64 = s.get(17..19)?.parse().ok()?;
 
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+
+    // Parse optional timezone offset (`Z`, `+HH:MM`, `-HH:MM`) after optional fractional seconds.
+    let mut tz_offset_secs: i64 = 0;
+    let mut rest = &s[19..];
+    if rest.starts_with('.') {
+        let digits = rest[1..].bytes().take_while(|b| b.is_ascii_digit()).count();
+        rest = &rest[1 + digits..];
+    }
+    if let Some(sign_byte) = rest.as_bytes().first().copied()
+        && (sign_byte == b'+' || sign_byte == b'-')
+        && rest.len() >= 6
+        && rest.as_bytes().get(3) == Some(&b':')
+    {
+        let off_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let off_m: i64 = rest.get(4..6)?.parse().ok()?;
+        if (0..24).contains(&off_h) && (0..60).contains(&off_m) {
+            let abs_off = off_h * 3600 + off_m * 60;
+            tz_offset_secs = if sign_byte == b'+' { abs_off } else { -abs_off };
+        }
+    }
+
     // Howard Hinnant civil-from-days inverse algorithm.
     let y = year - if month <= 2 { 1 } else { 0 };
     let era = y.div_euclid(400);
@@ -1222,7 +1391,7 @@ fn parse_rfc3339_unix(s: &str) -> Option<u64> {
     let doy = (153 * m + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    let total = days * 86400 + hour * 3600 + min * 60 + sec;
+    let total = days * 86400 + hour * 3600 + min * 60 + sec - tz_offset_secs;
     u64::try_from(total).ok()
 }
 
@@ -1347,6 +1516,46 @@ mod tests {
             parse_opencode_model(r#"{"id":"deepseek-v4.1-flash-free","providerID":"opencode"}"#),
             "deepseek-v4.1-flash-free"
         );
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn handles_pretty_usage_json_tz_offset_and_partial_lines() {
+        let pretty = "{\n  \"command\": {\n    \"data\": {\n      \"groups\": [{\n        \"name\": \"Gemini Models\",\n        \"buckets\": [{\n          \"id\": \"g5\",\n          \"name\": \"5h\",\n          \"window\": \"5h\",\n          \"remaining_fraction\": 0.5,\n          \"reset_time\": \"2026-12-10T04:54:01+02:00\"\n        }]\n      }]\n    }\n  }\n}";
+        let now = parse_rfc3339_unix("2026-12-10T02:49:01Z").unwrap();
+        let snap = parse_agy_usage_json(pretty, now).expect("should parse pretty usage json");
+        let b = snap.lowest_five_hour().unwrap();
+        assert_eq!(b.time_until_reset(now).as_deref(), Some("5m"));
+
+        // Partial trailing line must not advance parsed_offset past incomplete JSON.
+        let tmp = std::env::temp_dir().join(format!(
+            "delphin-partial-usage-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let log_dir = tmp.join("conv-p").join(".system_generated").join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let transcript = log_dir.join("transcript.jsonl");
+        let line1 = r#"{"source":"MODEL","status":"DONE","model":"gemini-4-neon-medium","input_tokens":100,"cache_read_tokens":0,"output_tokens":50}"#;
+        let partial_line2 = r#"{"source":"MODEL","status":"DONE","model":"gemini-4-neon-medium","input_tokens":200"#;
+        fs::write(&transcript, format!("{line1}\n{partial_line2}")).unwrap();
+
+        let mut tracker = AgyUsageTracker::with_brain_dir(tmp.clone());
+        assert!(tracker.refresh(None));
+        assert_eq!(tracker.snapshot().active.as_ref().unwrap().turns, 1);
+
+        // Complete the second line and verify incremental parse picks it up.
+        let rest_line2 = r#","cache_read_tokens":0,"output_tokens":75}"#;
+        fs::write(&transcript, format!("{line1}\n{partial_line2}{rest_line2}\n")).unwrap();
+        tracker.invalidate_throttle();
+        assert!(tracker.refresh(None));
+        let active = tracker.snapshot().active.as_ref().unwrap();
+        assert_eq!(active.turns, 2);
+        assert_eq!(active.total_input, 300);
+        assert_eq!(active.total_output, 125);
+
         let _ = fs::remove_dir_all(&tmp);
     }
 }

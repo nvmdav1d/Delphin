@@ -71,16 +71,21 @@ fn main() {
     let mut json_from_arg: Option<&str> = None;
 
     for arg in &args[1..] {
-        if arg.trim_start().starts_with('{') {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with('{') {
             json_from_arg = Some(arg.as_str());
         } else if event_hint.is_none() {
-            event_hint = Some(arg.as_str());
+            event_hint = Some(trimmed);
         }
     }
 
+    const MAX_STDIN_BYTES: u64 = 1024 * 1024;
     let stdin_buf = if json_from_arg.is_none() && !std::io::stdin().is_terminal() {
         let mut s = String::new();
-        let _ = std::io::stdin().read_to_string(&mut s);
+        let _ = std::io::stdin().take(MAX_STDIN_BYTES).read_to_string(&mut s);
         (!s.trim().is_empty()).then_some(s)
     } else {
         None
@@ -104,6 +109,7 @@ fn main() {
 }
 
 fn print_inline_image(args: &[String]) -> Result<(), String> {
+    const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
     let mut path: Option<&str> = None;
     let mut width: Option<&str> = None;
     let mut height: Option<&str> = None;
@@ -112,19 +118,39 @@ fn print_inline_image(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--width" | "-w" => {
                 i += 1;
-                width = args.get(i).map(String::as_str);
+                let val = args
+                    .get(i)
+                    .map(String::as_str)
+                    .ok_or_else(|| "missing value after --width".to_string())?;
+                width = Some(val);
             }
             "--height" | "-h" => {
                 i += 1;
-                height = args.get(i).map(String::as_str);
+                let val = args
+                    .get(i)
+                    .map(String::as_str)
+                    .ok_or_else(|| "missing value after --height".to_string())?;
+                height = Some(val);
             }
             other if path.is_none() => path = Some(other),
-            _ => {}
+            other => return Err(format!("unexpected argument: {other}")),
         }
         i += 1;
     }
-    let path_str = path.ok_or_else(|| "usage: delphin-notify --img <path> [--width <spec>] [--height <spec>]".to_string())?;
+    let path_str = path.ok_or_else(|| {
+        "usage: delphin-notify --img <path> [--width <spec>] [--height <spec>]".to_string()
+    })?;
     let p = Path::new(path_str);
+    let meta = std::fs::metadata(p).map_err(|e| format!("reading {path_str}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("{path_str} is not a regular file"));
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err(format!(
+            "{path_str} exceeds max inline image size ({} bytes)",
+            MAX_IMAGE_BYTES
+        ));
+    }
     let data = std::fs::read(p).map_err(|e| format!("reading {path_str}: {e}"))?;
     let engine = base64::engine::general_purpose::STANDARD;
     let name_b64 = p
@@ -139,9 +165,11 @@ fn print_inline_image(args: &[String]) -> Result<(), String> {
         params.push_str(&format!(";name={name_b64}"));
     }
     if let Some(w) = width {
+        validate_osc_param("width", w)?;
         params.push_str(&format!(";width={w}"));
     }
     if let Some(h) = height {
+        validate_osc_param("height", h)?;
         params.push_str(&format!(";height={h}"));
     }
 
@@ -152,6 +180,19 @@ fn print_inline_image(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_osc_param(name: &str, val: &str) -> Result<(), String> {
+    if val.is_empty()
+        || val.bytes().any(|b| b < 0x20 || b == b';' || b == b':' || b == 0x7f)
+    {
+        return Err(format!("invalid {name} value"));
+    }
+    Ok(())
+}
+
 fn home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
+    std::env::var("HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
 }

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +44,16 @@ pub struct CpuBreakdown {
     pub load_avg: [f64; 3],
 }
 
+struct HwSample {
+    cpu: Option<CpuBreakdown>,
+    prev_cpu: Option<(u64, u64, u64, u64)>,
+    mem: Option<MemoryBreakdown>,
+    git: Option<Option<(String, String)>>,
+    need_cpu: bool,
+    need_mem: bool,
+    detailed_mem: bool,
+}
+
 /// Holds live values and expanded breakdowns for hardware, git, clock, and custom command widgets.
 pub struct WidgetManager {
     prev_cpu: Option<(u64, u64, u64, u64)>, // user, system, idle, nice
@@ -55,6 +66,9 @@ pub struct WidgetManager {
     pub clock_text: String,
     pub clock_full: String,
     last_hw_sample: Instant,
+    hw_in_flight: Arc<AtomicBool>,
+    hw_tx: smol::channel::Sender<HwSample>,
+    hw_rx: smol::channel::Receiver<HwSample>,
     custom_values: HashMap<String, WidgetValue>,
     custom_last_run: HashMap<String, Instant>,
     custom_in_flight: Arc<Mutex<HashSet<String>>>,
@@ -71,8 +85,9 @@ impl Default for WidgetManager {
 impl WidgetManager {
     pub fn new() -> Self {
         let (custom_tx, custom_rx) = smol::channel::unbounded();
+        let (hw_tx, hw_rx) = smol::channel::unbounded();
         let (hhmm, full) = local_time_strings();
-        let mut mgr = Self {
+        Self {
             prev_cpu: None,
             cpu: CpuBreakdown {
                 cores: cpu_core_count(),
@@ -86,14 +101,15 @@ impl WidgetManager {
             clock_text: hhmm,
             clock_full: full,
             last_hw_sample: Instant::now() - Duration::from_secs(10),
+            hw_in_flight: Arc::new(AtomicBool::new(false)),
+            hw_tx,
+            hw_rx,
             custom_values: HashMap::new(),
             custom_last_run: HashMap::new(),
             custom_in_flight: Arc::new(Mutex::new(HashSet::new())),
             custom_tx,
             custom_rx,
-        };
-        mgr.sample_hardware(false);
-        mgr
+        }
     }
 
     pub fn apply_custom_result(&mut self, id: String, val: WidgetValue) {
@@ -115,8 +131,8 @@ impl WidgetManager {
         self.tick(widgets, active_cwd, detailed_mem)
     }
 
-    /// Called on the 500ms background tick. Updates built-in metrics (throttled to ~2s)
-    /// and schedules due custom `[[widget]]` commands asynchronously.
+    /// Called on the background tick. Drains completed background samples, refreshes
+    /// built-in metrics off the UI thread (throttled to ~2s), and schedules custom commands.
     pub fn tick(
         &mut self,
         widgets: &[WidgetConfig],
@@ -125,33 +141,49 @@ impl WidgetManager {
     ) -> bool {
         let mut changed = false;
 
-        // Refresh built-in hardware/clock/git every ~2s.
-        if self.last_hw_sample.elapsed() >= Duration::from_secs(2) {
-            self.last_hw_sample = Instant::now();
-            let need_cpu = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Cpu);
-            let need_mem =
-                detailed_mem || widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Memory);
-            let need_git = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Git);
-            let need_clock = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Clock);
-
-            if need_cpu || need_mem {
+        while let Ok(sample) = self.hw_rx.try_recv() {
+            if let Some(prev_cpu) = sample.prev_cpu {
+                self.prev_cpu = Some(prev_cpu);
+            }
+            if let Some(cpu) = sample.cpu {
                 let prev_cpu_pct = self.cpu.total_percent.round() as u32;
+                if self.cpu_history.len() >= 20 {
+                    self.cpu_history.pop_front();
+                }
+                self.cpu_history
+                    .push_back((cpu.total_percent / 100.0).clamp(0.0, 1.0));
+                if sample.need_cpu && (cpu.total_percent.round() as u32) != prev_cpu_pct {
+                    changed = true;
+                }
+                self.cpu = cpu;
+            }
+            if let Some(mut mem) = sample.mem {
+                if !sample.detailed_mem {
+                    mem.delphin_mb = self.mem.delphin_mb;
+                    mem.agy_mb = self.mem.agy_mb;
+                    mem.agy_procs = self.mem.agy_procs;
+                }
                 let prev_mem_tenths = (self.mem.used_gb * 10.0).round() as u32;
                 let prev_delphin_mb = self.mem.delphin_mb.round() as u32;
                 let prev_agy_mb = self.mem.agy_mb.round() as u32;
-                self.sample_hardware(detailed_mem);
-                let cpu_changed = need_cpu && (self.cpu.total_percent.round() as u32) != prev_cpu_pct;
-                let mem_changed = need_mem
-                    && ((self.mem.used_gb * 10.0).round() as u32 != prev_mem_tenths
-                        || (detailed_mem
-                            && ((self.mem.delphin_mb.round() as u32) != prev_delphin_mb
-                                || (self.mem.agy_mb.round() as u32) != prev_agy_mb)));
-                if cpu_changed || mem_changed {
+                if mem.total_gb > 0.0 {
+                    if self.mem_history.len() >= 20 {
+                        self.mem_history.pop_front();
+                    }
+                    self.mem_history
+                        .push_back((mem.used_gb / mem.total_gb).clamp(0.0, 1.0));
+                }
+                if sample.need_mem
+                    && ((mem.used_gb * 10.0).round() as u32 != prev_mem_tenths
+                        || (sample.detailed_mem
+                            && ((mem.delphin_mb.round() as u32) != prev_delphin_mb
+                                || (mem.agy_mb.round() as u32) != prev_agy_mb)))
+                {
                     changed = true;
                 }
+                self.mem = mem;
             }
-            if need_git {
-                let next_git = active_cwd.and_then(|c| detect_git_info(Path::new(c)));
+            if let Some(next_git) = sample.git {
                 let (next_branch, next_root) = match next_git {
                     Some((b, r)) => (Some(b), Some(r)),
                     None => (None, None),
@@ -161,6 +193,91 @@ impl WidgetManager {
                     self.git_repo_root = next_root;
                     changed = true;
                 }
+            }
+        }
+
+        // Refresh built-in hardware/clock/git every ~2s (hardware + git off the UI thread).
+        if self.last_hw_sample.elapsed() >= Duration::from_secs(2) {
+            self.last_hw_sample = Instant::now();
+            let need_cpu = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Cpu);
+            let need_mem =
+                detailed_mem || widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Memory);
+            let need_git = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Git);
+            let need_clock = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Clock);
+
+            if (need_cpu || need_mem || need_git)
+                && !self.hw_in_flight.swap(true, Ordering::AcqRel)
+            {
+                let prev_cpu = self.prev_cpu;
+                let cores = self.cpu.cores;
+                let cwd = active_cwd.map(str::to_string);
+                let tx = self.hw_tx.clone();
+                let inflight = self.hw_in_flight.clone();
+                let _ = std::thread::Builder::new()
+                    .name("delphin-hw".into())
+                    .stack_size(128 * 1024)
+                    .spawn(move || {
+                        let (next_cpu, next_prev_cpu) = if need_cpu || need_mem {
+                            let mut cpu = CpuBreakdown {
+                                cores,
+                                load_avg: read_load_avg(),
+                                ..CpuBreakdown::default()
+                            };
+                            let mut next_prev = prev_cpu;
+                            if let Some((u, s, i, n)) = read_macos_cpu_ticks() {
+                                if let Some((pu, ps, pi, pn)) = prev_cpu {
+                                    let du = u.saturating_sub(pu);
+                                    let ds = s.saturating_sub(ps);
+                                    let di = i.saturating_sub(pi);
+                                    let dn = n.saturating_sub(pn);
+                                    let dt = du + ds + di + dn;
+                                    if dt > 0 {
+                                        let f = 100.0 / dt as f64;
+                                        cpu.user_percent = ((du + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                                        cpu.system_percent = (ds as f64 * f).clamp(0.0, 100.0) as f32;
+                                        cpu.idle_percent = (di as f64 * f).clamp(0.0, 100.0) as f32;
+                                        cpu.total_percent =
+                                            ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                                    }
+                                }
+                                next_prev = Some((u, s, i, n));
+                            }
+                            (Some(cpu), next_prev)
+                        } else {
+                            (None, None)
+                        };
+
+                        let next_mem = if need_cpu || need_mem {
+                            read_macos_memory_breakdown().map(|mut m| {
+                                if detailed_mem {
+                                    let (delphin_mb, agy_mb, agy_procs) = read_process_memory_mb();
+                                    m.delphin_mb = delphin_mb;
+                                    m.agy_mb = agy_mb;
+                                    m.agy_procs = agy_procs;
+                                }
+                                m
+                            })
+                        } else {
+                            None
+                        };
+
+                        let next_git = if need_git {
+                            Some(cwd.as_deref().and_then(|c| detect_git_info(Path::new(c))))
+                        } else {
+                            None
+                        };
+
+                        let _ = tx.try_send(HwSample {
+                            cpu: next_cpu,
+                            prev_cpu: next_prev_cpu,
+                            mem: next_mem,
+                            git: next_git,
+                            need_cpu,
+                            need_mem,
+                            detailed_mem,
+                        });
+                        inflight.store(false, Ordering::Release);
+                    });
             }
             if need_clock {
                 let (next_clock, next_full) = local_time_strings();
@@ -212,16 +329,49 @@ impl WidgetManager {
                     if let Some(ref dir) = cwd {
                         proc.current_dir(dir);
                     }
-                    if let Ok(out) = proc.output() {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        let val = parse_command_output(&stdout).unwrap_or_else(|| WidgetValue {
-                            text: "—".to_string(),
-                            detail: Some("No output".to_string()),
-                            percent: None,
-                            color: None,
-                            lines: vec!["No output".to_string()],
-                        });
-                        let _ = tx.try_send((id.clone(), val));
+                    match proc.output() {
+                        Ok(out) => {
+                            let stdout = String::from_utf8_lossy(&out.stdout);
+                            let val = parse_command_output(&stdout).unwrap_or_else(|| {
+                                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                                if !out.status.success() {
+                                    let msg = if stderr.is_empty() {
+                                        format!("Exit {}", out.status.code().unwrap_or(1))
+                                    } else {
+                                        stderr
+                                    };
+                                    WidgetValue {
+                                        text: "err".to_string(),
+                                        detail: Some(msg.clone()),
+                                        percent: None,
+                                        color: Some(delphin_term::hex(0xf38ba8)),
+                                        lines: vec![msg],
+                                    }
+                                } else {
+                                    WidgetValue {
+                                        text: "--".to_string(),
+                                        detail: Some("No output".to_string()),
+                                        percent: None,
+                                        color: None,
+                                        lines: vec!["No output".to_string()],
+                                    }
+                                }
+                            });
+                            let _ = tx.try_send((id.clone(), val));
+                        }
+                        Err(err) => {
+                            let msg = format!("Failed to run command: {err}");
+                            let _ = tx.try_send((
+                                id.clone(),
+                                WidgetValue {
+                                    text: "err".to_string(),
+                                    detail: Some(msg.clone()),
+                                    percent: None,
+                                    color: Some(delphin_term::hex(0xf38ba8)),
+                                    lines: vec![msg],
+                                },
+                            ));
+                        }
                     }
                     if let Ok(mut set) = inflight.lock() {
                         set.remove(&id);
@@ -343,14 +493,26 @@ impl WidgetManager {
     }
 }
 
-pub fn usage_color(ratio: f32) -> Hsla {
-    if ratio >= 0.85 {
+pub fn usage_color_for(ratio: f32, is_light: bool) -> Hsla {
+    if is_light {
+        if ratio >= 0.85 {
+            delphin_term::hex(0xd20f39) // accessible red on light
+        } else if ratio >= 0.65 {
+            delphin_term::hex(0xdf8e1d) // accessible amber on light
+        } else {
+            delphin_term::hex(0x40a02b) // accessible green on light
+        }
+    } else if ratio >= 0.85 {
         delphin_term::hex(0xf38ba8) // red
     } else if ratio >= 0.65 {
         delphin_term::hex(0xfab387) // orange
     } else {
         delphin_term::hex(0xa6e3a1) // green
     }
+}
+
+pub fn usage_color(ratio: f32) -> Hsla {
+    usage_color_for(ratio, false)
 }
 
 #[derive(Deserialize)]
@@ -447,12 +609,21 @@ pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetVal
     }
 }
 
-/// Walk up from `dir` to find `.git/HEAD` and return `(branch_or_sha, repo_root)`.
+/// Walk up from `dir` to find `.git/HEAD` (or `.git` worktree file) and return `(branch_or_sha, repo_root)`.
 pub fn detect_git_info(dir: &Path) -> Option<(String, String)> {
     let mut cur = Some(dir);
     while let Some(p) = cur {
-        let head_path = p.join(".git").join("HEAD");
-        if let Ok(raw) = std::fs::read_to_string(&head_path) {
+        let dot_git = p.join(".git");
+        let head_path = if dot_git.is_file() {
+            std::fs::read_to_string(&dot_git)
+                .ok()
+                .and_then(|s| s.trim().strip_prefix("gitdir:").map(|g| p.join(g.trim()).join("HEAD")))
+        } else {
+            Some(dot_git.join("HEAD"))
+        };
+        if let Some(head) = head_path
+            && let Ok(raw) = std::fs::read_to_string(&head)
+        {
             let line = raw.trim();
             let root = p.to_string_lossy().into_owned();
             if let Some(branch) = line.strip_prefix("ref: refs/heads/") {
@@ -481,12 +652,11 @@ fn local_time_strings() -> (String, String) {
         let day = days.get(tm.tm_wday as usize).copied().unwrap_or("");
         let mon = months.get(tm.tm_mon as usize).copied().unwrap_or("");
         let full = format!(
-            "{day} {:02} {mon} {} · {:02}:{:02}:{:02}",
+            "{day} {:02} {mon} {} · {:02}:{:02}",
             tm.tm_mday,
             tm.tm_year + 1900,
             tm.tm_hour,
             tm.tm_min,
-            tm.tm_sec
         );
         (hhmm, full)
     }

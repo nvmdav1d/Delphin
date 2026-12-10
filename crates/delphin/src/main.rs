@@ -11,7 +11,7 @@ mod workspace;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use delphin_config::{default_config_path, load_config};
+use delphin_config::{default_config_path, load_config, set_config_dir_override};
 use delphin_ipc::{IpcMessage, IpcServer, default_socket_path};
 use delphin_macos::{
     FinderServiceRequest, init_notifications, normalize_finder_dir, register_finder_service,
@@ -26,11 +26,82 @@ use crate::app_state::{
     refresh_agy_quota_async, toggle_quick_terminal_from_app,
 };
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LaunchOptions {
+    force_onboarding: bool,
+    config_dir: Option<PathBuf>,
+}
+
+fn parse_launch_options<I, S>(args: I, env_first_start: Option<&str>) -> LaunchOptions
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut opts = LaunchOptions {
+        force_onboarding: env_first_start
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
+        config_dir: None,
+    };
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        match s {
+            "--first-start" | "--setup-wizard" => opts.force_onboarding = true,
+            "--config-dir" => {
+                if let Some(dir) = iter.next()
+                    && !dir.as_ref().is_empty()
+                {
+                    opts.config_dir = Some(PathBuf::from(dir.as_ref()));
+                }
+            }
+            _ => {
+                if let Some(dir) = s.strip_prefix("--config-dir=")
+                    && !dir.is_empty()
+                {
+                    opts.config_dir = Some(PathBuf::from(dir));
+                }
+            }
+        }
+    }
+    opts
+}
+
 fn main() {
-    let sock_path = default_socket_path();
-    let ipc_server = IpcServer::bind(sock_path.clone()).expect("failed to bind Delphin IPC socket");
-    let sock_str = sock_path.to_string_lossy().into_owned();
-    let ipc_rx = ipc_server.rx.clone();
+    let launch_opts = parse_launch_options(
+        std::env::args(),
+        std::env::var("DELPHIN_FIRST_START").ok().as_deref(),
+    );
+    if let Some(dir) = launch_opts.config_dir {
+        set_config_dir_override(dir);
+    }
+    let force_onboarding = launch_opts.force_onboarding;
+
+    let mut sock_path = default_socket_path();
+    let (ipc_server, ipc_rx) = match IpcServer::bind(sock_path.clone()) {
+        Ok(srv) => {
+            let rx = srv.rx.clone();
+            (Some(srv), Some(rx))
+        }
+        Err(err) => {
+            eprintln!("delphin: failed to bind primary IPC socket ({err}); trying pid fallback");
+            sock_path = std::env::temp_dir().join(format!("delphin-{}.sock", std::process::id()));
+            match IpcServer::bind(sock_path.clone()) {
+                Ok(srv) => {
+                    let rx = srv.rx.clone();
+                    (Some(srv), Some(rx))
+                }
+                Err(err2) => {
+                    eprintln!("delphin: fallback IPC socket bind failed ({err2}); running without IPC");
+                    (None, None)
+                }
+            }
+        }
+    };
+    let sock_str = if ipc_server.is_some() {
+        sock_path.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    };
 
     let (initial_cfg, _) = load_config(&default_config_path());
     let hotkey_spec = initial_cfg.quick_terminal.hotkey.clone();
@@ -56,7 +127,7 @@ fn main() {
         // Keep IPC server alive for the lifetime of the app.
         let _ipc_guard = ipc_server;
 
-        cx.set_global(AppState::new(sock_str));
+        cx.set_global(AppState::new(sock_str, initial_cfg.clone(), force_onboarding));
         register_keybindings(&initial_keybinds, cx);
         register_menus(cx);
         let notify_click_rx = init_notifications();
@@ -65,19 +136,11 @@ fn main() {
         let service_rx = register_finder_service();
 
         // App-level IPC listener (`delphin-notify`).
-        cx.spawn(async move |cx| {
-            while let Ok(msg) = ipc_rx.recv().await {
-                cx.update(|cx| match msg {
-                    IpcMessage::AgentEvent {
-                        pane_id,
-                        agent,
-                        event,
-                        session_id,
-                        cwd,
-                        message,
-                        tool_name,
-                    } => {
-                        let alert = cx.global_mut::<AppState>().agents.apply_hook_event(
+        if let Some(ipc_rx) = ipc_rx {
+            cx.spawn(async move |cx| {
+                while let Ok(msg) = ipc_rx.recv().await {
+                    cx.update(|cx| match msg {
+                        IpcMessage::AgentEvent {
                             pane_id,
                             agent,
                             event,
@@ -85,26 +148,36 @@ fn main() {
                             cwd,
                             message,
                             tool_name,
-                        );
-                        if let Some(alert) = alert {
-                            notify_agent_alert(&alert, cx);
+                        } => {
+                            let alert = cx.global_mut::<AppState>().agents.apply_hook_event(
+                                pane_id,
+                                agent,
+                                event,
+                                session_id,
+                                cwd,
+                                message,
+                                tool_name,
+                            );
+                            if let Some(alert) = alert {
+                                notify_agent_alert(&alert, cx);
+                            }
+                            set_dock_badge(cx.global::<AppState>().agents.waiting_count());
+                            notify_all_workspaces(cx);
                         }
-                        set_dock_badge(cx.global::<AppState>().agents.waiting_count());
-                        notify_all_workspaces(cx);
-                    }
-                    IpcMessage::OpenTab { cwd } => {
-                        open_tab_in_active_window(cwd.map(PathBuf::from), cx);
-                    }
-                    IpcMessage::NewWindow { cwd } => {
-                        open_workspace_window(None, cwd.map(PathBuf::from), None, false, cx);
-                    }
-                    IpcMessage::ToggleQuickTerminal => {
-                        toggle_quick_terminal_from_app(cx);
-                    }
-                });
-            }
-        })
-        .detach();
+                        IpcMessage::OpenTab { cwd } => {
+                            open_tab_in_active_window(cwd.map(PathBuf::from), cx);
+                        }
+                        IpcMessage::NewWindow { cwd } => {
+                            open_workspace_window(None, cwd.map(PathBuf::from), None, false, cx);
+                        }
+                        IpcMessage::ToggleQuickTerminal => {
+                            toggle_quick_terminal_from_app(cx);
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
 
         // App-level global hotkey listener (quick terminal).
         if let Some(rx) = hotkey_rx {
@@ -183,6 +256,21 @@ fn main() {
         })
         .detach();
 
+        // Lightweight ~120ms spinner tick that only notifies when an agent is actively working.
+        cx.spawn(async move |cx| {
+            loop {
+                smol::Timer::after(Duration::from_millis(120)).await;
+                cx.update(|cx| {
+                    if cx.global::<AppState>().any_agent_active() {
+                        let app = cx.global_mut::<AppState>();
+                        app.spinner_tick = (app.spinner_tick + 1) % 10;
+                        notify_all_workspaces(cx);
+                    }
+                });
+            }
+        })
+        .detach();
+
         // Live 5h / weekly subscription quota poller (`agy usage --json`, every 60s).
         cx.spawn(async move |cx| {
             smol::Timer::after(Duration::from_millis(400)).await;
@@ -248,4 +336,34 @@ fn percent_decode_path(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_first_start_and_config_dir_flags() {
+        let opts = parse_launch_options(
+            ["delphin", "--first-start", "--config-dir", "/tmp/dev-cfg"],
+            None,
+        );
+        assert!(opts.force_onboarding);
+        assert_eq!(opts.config_dir, Some(PathBuf::from("/tmp/dev-cfg")));
+
+        let opts_eq = parse_launch_options(
+            ["delphin", "--setup-wizard", "--config-dir=/tmp/dev-eq"],
+            None,
+        );
+        assert!(opts_eq.force_onboarding);
+        assert_eq!(opts_eq.config_dir, Some(PathBuf::from("/tmp/dev-eq")));
+
+        let opts_env = parse_launch_options(["delphin"], Some("1"));
+        assert!(opts_env.force_onboarding);
+        assert_eq!(opts_env.config_dir, None);
+
+        let opts_default = parse_launch_options(["delphin"], Some("0"));
+        assert!(!opts_default.force_onboarding);
+        assert_eq!(opts_default.config_dir, None);
+    }
 }

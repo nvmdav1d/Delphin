@@ -1,6 +1,8 @@
 //! Bundled and user-defined TOML color themes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -62,16 +64,76 @@ pub struct Theme {
     pub ansi: [String; 16],
 }
 
+/// Semantic UI palette colors derived from a theme's ANSI slots (`ansi[1..=5]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeSemanticColors {
+    pub success: String,
+    pub warning: String,
+    pub danger: String,
+    pub info: String,
+    pub accent: String,
+}
+
+impl Theme {
+    /// Returns `true` when the theme background has a light relative luminance (`> 0.5`).
+    pub fn is_light(&self) -> bool {
+        parse_rgb_hex(&self.background)
+            .map(|(r, g, b)| {
+                let lum = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
+                lum > 0.5
+            })
+            .unwrap_or(false)
+    }
+
+    /// Derive semantic status colors (`success`, `warning`, `danger`, `info`, `accent`)
+    /// from the theme's ANSI palette slots so UI chrome adapts across light and dark themes.
+    pub fn semantic_colors(&self) -> ThemeSemanticColors {
+        ThemeSemanticColors {
+            success: self.ansi[2].clone(),
+            warning: self.ansi[3].clone(),
+            danger: self.ansi[1].clone(),
+            info: self.ansi[4].clone(),
+            accent: self.ansi[5].clone(),
+        }
+    }
+}
+
+fn parse_rgb_hex(s: &str) -> Option<(u8, u8, u8)> {
+    let hex = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if hex.len() >= 6 && hex.is_ascii() {
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        Some((r, g, b))
+    } else {
+        None
+    }
+}
+
 impl Default for Theme {
     fn default() -> Self {
         toml::from_str(CATPPUCCIN_MOCHA).expect("bundled catppuccin-mocha theme must be valid TOML")
     }
 }
 
+static BUNDLED_CACHE: OnceLock<HashMap<&'static str, Theme>> = OnceLock::new();
+
+fn bundled_theme_map() -> &'static HashMap<&'static str, Theme> {
+    BUNDLED_CACHE.get_or_init(|| {
+        let mut map = HashMap::with_capacity(BUNDLED_THEMES.len());
+        for &(id, raw) in BUNDLED_THEMES {
+            if let Ok(theme) = toml::from_str::<Theme>(raw) {
+                map.insert(id, theme);
+            }
+        }
+        map
+    })
+}
+
 /// Resolve a theme by bundled name, `~/.config/delphin/themes/<name>.toml`, or explicit path.
 pub fn load_theme(name_or_path: &str, config_dir: &Path) -> Result<Theme, String> {
-    if let Some((_, raw)) = BUNDLED_THEMES.iter().find(|(k, _)| *k == name_or_path) {
-        return toml::from_str(raw).map_err(|e| format!("invalid bundled theme {name_or_path}: {e}"));
+    if let Some(theme) = bundled_theme_map().get(name_or_path) {
+        return Ok(theme.clone());
     }
 
     let candidate = if name_or_path.contains('/') || name_or_path.ends_with(".toml") {
@@ -101,33 +163,59 @@ pub fn custom_theme_names(config_dir: &Path) -> Vec<String> {
     names
 }
 
-/// Create a starter custom theme in `~/.config/delphin/themes/<name>.toml` if it doesn't exist yet.
+/// Create a starter custom theme in `~/.config/delphin/themes/<name>.toml`.
+/// Uses collision-safe naming (`<name>.toml`, `<name>-2.toml`, `<name>-3.toml`, ...) if the
+/// target file already exists.
 pub fn create_starter_custom_theme(config_dir: &Path, name: &str) -> Result<PathBuf, String> {
+    use std::io::{ErrorKind, Write};
+
+    let clean = name.trim().strip_suffix(".toml").unwrap_or(name.trim());
+    if clean.is_empty()
+        || clean == "."
+        || clean == ".."
+        || clean.contains(['/', '\\', '\0'])
+        || clean.contains("..")
+    {
+        return Err(format!("invalid theme name: {name}"));
+    }
     let themes_dir = config_dir.join("themes");
     std::fs::create_dir_all(&themes_dir).map_err(|e| format!("create themes dir: {e}"))?;
-    let path = themes_dir.join(format!("{name}.toml"));
-    if !path.exists() {
-        let t = Theme {
-            name: format!("Custom ({name})"),
-            ..Theme::default()
+
+    for idx in 1..=1000u32 {
+        let stem = if idx == 1 {
+            clean.to_string()
+        } else {
+            format!("{clean}-{idx}")
         };
-        let toml_str = toml::to_string_pretty(&t).map_err(|e| format!("serialize theme: {e}"))?;
-        std::fs::write(&path, toml_str).map_err(|e| format!("write theme: {e}"))?;
+        let path = themes_dir.join(format!("{stem}.toml"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let t = Theme {
+                    name: format!("Custom ({stem})"),
+                    ..Theme::default()
+                };
+                let toml_str =
+                    toml::to_string_pretty(&t).map_err(|e| format!("serialize theme: {e}"))?;
+                file.write_all(toml_str.as_bytes())
+                    .map_err(|e| format!("write theme: {e}"))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create theme: {e}")),
+        }
     }
-    Ok(path)
+    Err("too many custom theme files".to_string())
 }
 
 pub fn available_theme_names(config_dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = BUNDLED_THEMES.iter().map(|(k, _)| (*k).to_string()).collect();
-    if let Ok(entries) = std::fs::read_dir(config_dir.join("themes")) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|s| s.to_str()) == Some("toml")
-                && let Some(stem) = p.file_stem().and_then(|s| s.to_str())
-                && !names.iter().any(|n| n == stem)
-            {
-                names.push(stem.to_string());
-            }
+    for custom in custom_theme_names(config_dir) {
+        if !names.iter().any(|n| n == &custom) {
+            names.push(custom);
         }
     }
     names
@@ -136,6 +224,7 @@ pub fn available_theme_names(config_dir: &Path) -> Vec<String> {
 fn expand_tilde(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/")
         && let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
     {
         return PathBuf::from(home).join(rest);
     }

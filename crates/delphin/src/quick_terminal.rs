@@ -7,8 +7,8 @@ use delphin_config::{default_config_path, update_config_file};
 use delphin_term::{SpawnOptions, Terminal, TerminalStyle, TerminalView};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Render, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-    WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    MouseUpEvent, Pixels, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 
 use crate::actions::{
@@ -17,13 +17,18 @@ use crate::actions::{
 };
 
 pub struct QuickTerminalView {
-    pub view: Entity<TerminalView>,
+    pub view: Option<Entity<TerminalView>>,
+    spawn_error: Option<String>,
+    base_style: TerminalStyle,
+    default_font_size: f32,
     focus_handle: FocusHandle,
     height_ratio: f32,
     display_height: Pixels,
     resizing: bool,
     drag_start_y: Pixels,
     drag_start_h: Pixels,
+    state: Rc<RefCell<QuickState>>,
+    _close_sub: Subscription,
 }
 
 impl Focusable for QuickTerminalView {
@@ -33,6 +38,17 @@ impl Focusable for QuickTerminalView {
 }
 
 impl QuickTerminalView {
+    fn hide_window(&mut self, window: &mut Window) {
+        self.finish_resize(window);
+        {
+            let mut st = self.state.borrow_mut();
+            st.visible = false;
+            st.window = None;
+            st.opening = false;
+        }
+        window.remove_window();
+    }
+
     fn finish_resize(&mut self, window: &mut Window) {
         if !self.resizing {
             return;
@@ -72,10 +88,52 @@ impl QuickTerminalView {
 
 impl Render for QuickTerminalView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let style = self.view.read(cx).style.clone();
+        let style = self
+            .view
+            .as_ref()
+            .map(|v| v.read(cx).style.clone())
+            .unwrap_or_else(|| self.base_style.clone());
         let bg = style.palette.background.opacity(style.opacity);
         let fg = style.palette.foreground;
-        let accent = style.palette.ansi[4];
+        let is_light = fg.l < 0.5;
+        let danger = if is_light {
+            style.palette.ansi[1]
+        } else {
+            delphin_term::hex(0xf38ba8)
+        };
+
+        let content = if let Some(ref view) = self.view {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(view.clone())
+                .into_any_element()
+        } else {
+            let msg = self
+                .spawn_error
+                .clone()
+                .unwrap_or_else(|| "Unable to start quick terminal shell.".to_string());
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .p_5()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(danger)
+                        .child("Quick Terminal could not start"),
+                )
+                .child(div().text_xs().text_color(fg.opacity(0.75)).child(msg))
+                .into_any_element()
+        };
 
         div()
             .size_full()
@@ -87,62 +145,98 @@ impl Render for QuickTerminalView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_action(cx.listener(|_, _: &ClosePane, window, _| {
-                window.remove_window();
+            .on_action(cx.listener(|this, _: &ClosePane, window, _| {
+                this.hide_window(window);
             }))
-            .on_action(cx.listener(|_, _: &ToggleQuickTerminal, window, _| {
-                window.remove_window();
+            .on_action(cx.listener(|this, _: &ToggleQuickTerminal, window, _| {
+                this.hide_window(window);
             }))
             .on_action(cx.listener(|this, _: &ClearScrollback, _, cx| {
-                this.view
-                    .update(cx, |v, cx| v.terminal.update(cx, |t, cx| t.clear_scrollback(cx)));
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| v.terminal.update(cx, |t, cx| t.clear_scrollback(cx)));
+                }
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                this.view.update(cx, |v, cx| v.copy(cx));
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| v.copy(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
-                this.view.update(cx, |v, cx| v.paste(cx));
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| v.paste(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                this.view.update(cx, |v, cx| v.select_all(cx));
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| v.select_all(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.view.update(cx, |v, cx| {
-                    let mut st = v.style.clone();
-                    st.font_size = (st.font_size + 1.0).clamp(9.0, 40.0);
-                    v.set_style(st, cx);
-                });
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| {
+                        let mut st = v.style.clone();
+                        st.font_size = (st.font_size + 1.0).clamp(9.0, 40.0);
+                        v.set_style(st, cx);
+                    });
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.view.update(cx, |v, cx| {
-                    let mut st = v.style.clone();
-                    st.font_size = (st.font_size - 1.0).clamp(9.0, 40.0);
-                    v.set_style(st, cx);
-                });
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| {
+                        let mut st = v.style.clone();
+                        st.font_size = (st.font_size - 1.0).clamp(9.0, 40.0);
+                        v.set_style(st, cx);
+                    });
+                }
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                this.view.update(cx, |v, cx| {
-                    let mut st = v.style.clone();
-                    st.font_size = 14.0;
-                    v.set_style(st, cx);
-                });
+                let reset_size = this.default_font_size;
+                if let Some(ref view) = this.view {
+                    view.update(cx, |v, cx| {
+                        let mut st = v.style.clone();
+                        st.font_size = reset_size;
+                        v.set_style(st, cx);
+                    });
+                }
             }))
-            .child(div().flex_1().min_h_0().w_full().overflow_hidden().child(self.view.clone()))
+            .child(content)
             .child(
                 div()
                     .id("quick-term-resize-grip")
+                    .relative()
                     .flex_shrink_0()
-                    .h(px(6.0))
+                    .h(px(10.0))
                     .w_full()
                     .cursor_row_resize()
-                    .bg(fg.opacity(0.08))
+                    .bg(fg.opacity(0.05))
+                    .border_t_1()
                     .border_b_1()
-                    .border_color(accent.opacity(0.45))
-                    .hover(|s| s.bg(accent.opacity(0.35)))
+                    .border_color(fg.opacity(0.12))
+                    .hover(|s| s.bg(fg.opacity(0.12)))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().w(px(36.0)).h(px(2.0)).rounded_full().bg(fg.opacity(0.3)))
+                    .child(div().w(px(36.0)).h(px(2.5)).rounded_full().bg(fg.opacity(0.32)))
+                    .child(
+                        div()
+                            .id("quick-term-close-btn")
+                            .absolute()
+                            .right(px(8.0))
+                            .top(px(0.0))
+                            .bottom(px(0.0))
+                            .px_1p5()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .text_xs()
+                            .text_color(fg.opacity(0.55))
+                            .hover(|s| s.text_color(fg).bg(fg.opacity(0.14)))
+                            .child("×")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, window, _| {
+                                this.hide_window(window);
+                            })),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &gpui::MouseDownEvent, window, _| {
@@ -159,6 +253,7 @@ struct QuickState {
     window: Option<WindowHandle<QuickTerminalView>>,
     terminal: Option<Entity<Terminal>>,
     visible: bool,
+    opening: bool,
 }
 
 #[derive(Clone)]
@@ -179,6 +274,7 @@ impl QuickTerminalController {
                 window: None,
                 terminal: None,
                 visible: false,
+                opening: false,
             })),
         }
     }
@@ -187,7 +283,11 @@ impl QuickTerminalController {
         let handle = self.state.borrow().window;
         if let Some(h) = handle {
             let _ = h.update(cx, |qt, _, cx| {
-                qt.view.update(cx, |v, cx| v.set_style(style, cx));
+                qt.default_font_size = style.font_size;
+                qt.base_style = style.clone();
+                if let Some(ref view) = qt.view {
+                    view.update(cx, |v, cx| v.set_style(style, cx));
+                }
             });
         }
     }
@@ -202,6 +302,9 @@ impl QuickTerminalController {
     ) {
         {
             let mut st = self.state.borrow_mut();
+            if st.opening {
+                return;
+            }
             if st.visible
                 && let Some(handle) = st.window.take()
             {
@@ -215,18 +318,28 @@ impl QuickTerminalController {
                     return;
                 }
             }
+            st.opening = true;
         }
 
-        let display_bounds = cx
+        let (display_bounds, visible_bounds) = cx
             .primary_display()
-            .map(|d| d.bounds())
-            .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))));
+            .map(|d| (d.bounds(), d.visible_bounds()))
+            .unwrap_or_else(|| {
+                let b = Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)));
+                (b, b)
+            });
 
+        let safe_top = visible_bounds
+            .origin
+            .y
+            .max(display_bounds.origin.y + px(38.0));
+        let avail_h =
+            (visible_bounds.origin.y + visible_bounds.size.height - safe_top).max(px(200.0));
         let clamped_ratio = height_ratio.clamp(0.2, 0.85);
-        let h = display_bounds.size.height * clamped_ratio;
+        let h = (display_bounds.size.height * clamped_ratio).min(avail_h);
         let bounds = Bounds::new(
-            point(display_bounds.origin.x, display_bounds.origin.y + px(28.0)),
-            size(display_bounds.size.width, h),
+            point(visible_bounds.origin.x, safe_top),
+            size(visible_bounds.size.width, h),
         );
 
         let bg_appearance = if blur {
@@ -255,35 +368,69 @@ impl QuickTerminalController {
             .filter(|t| !t.read(cx).exited);
         let state = self.state.clone();
         let display_h = display_bounds.size.height;
+        let default_font_size = style.font_size;
+        let state_after = self.state.clone();
         let open_task = cx.open_window(options, move |window, cx| {
-            let term = existing_term.unwrap_or_else(|| {
-                cx.new(|cx| {
-                    Terminal::spawn(spawn_opts, cx).expect("failed to spawn quick terminal PTY")
+            let term = if let Some(existing) = existing_term {
+                existing
+            } else {
+                cx.new(|cx| match Terminal::spawn(spawn_opts.clone(), cx) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!(
+                            "delphin: quick terminal PTY spawn failed ({}): {e}",
+                            spawn_opts.shell
+                        );
+                        let fallback = SpawnOptions {
+                            shell: "/bin/sh".to_string(),
+                            shell_args: vec!["-l".to_string()],
+                            working_directory: None,
+                            ..spawn_opts.clone()
+                        };
+                        Terminal::spawn(fallback, cx)
+                            .expect("failed to spawn fallback /bin/sh quick terminal")
+                    }
                 })
+            };
+            state.borrow_mut().terminal = Some(term.clone());
+            let base_style = style.clone();
+            let term_view = cx.new(|cx| TerminalView::new(term, style, cx));
+            let focus_handle = cx.focus_handle();
+            focus_handle.focus(window, cx);
+            let close_state = state.clone();
+            let close_sub = cx.observe_release(&term_view, move |_, _| {
+                let mut st = close_state.borrow_mut();
+                st.visible = false;
+                st.window = None;
+                st.opening = false;
             });
-            let view = cx.new(|cx| TerminalView::new(term, style, cx));
-            let focus = view.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-            cx.new(|cx| QuickTerminalView {
-                view,
-                focus_handle: cx.focus_handle(),
+            cx.new(|_| QuickTerminalView {
+                view: Some(term_view),
+                spawn_error: None,
+                base_style,
+                default_font_size,
+                focus_handle,
                 height_ratio: clamped_ratio,
                 display_height: display_h,
                 resizing: false,
                 drag_start_y: px(0.0),
-                drag_start_h: h,
+                drag_start_h: px(0.0),
+                state: state.clone(),
+                _close_sub: close_sub,
             })
         });
-
-        cx.spawn(async move |cx| {
-            if let Ok(handle) = open_task.await {
-                let mut st = state.borrow_mut();
-                let _ = handle.update(cx, |qt, _, cx| {
-                    st.terminal = Some(qt.view.read(cx).terminal.clone());
-                });
+        cx.spawn(async move |_| match open_task.await {
+            Ok(handle) => {
+                let mut st = state_after.borrow_mut();
                 st.window = Some(handle);
                 st.visible = true;
-                cx.update(|cx| cx.activate(true));
+                st.opening = false;
+            }
+            Err(e) => {
+                eprintln!("delphin: failed to open quick terminal window: {e}");
+                let mut st = state_after.borrow_mut();
+                st.visible = false;
+                st.opening = false;
             }
         })
         .detach();

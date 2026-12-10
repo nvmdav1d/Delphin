@@ -13,11 +13,11 @@ pub use schema::{
     FontConfig, HooksConsent, KeybindConfig, OptionAsMetaConfig, QuickTerminalConfig,
     SidebarPosition, SnippetConfig, TabBarStyle, TriggerConfig, WidgetConfig, WidgetDisplayMode,
     WidgetKind, WidgetLocation, WindowConfig, default_config_dir, default_config_path,
-    default_widgets, load_config, parse_config_str,
+    default_widgets, load_config, parse_config_str, set_config_dir_override,
 };
 pub use theme::{
-    BUNDLED_THEMES, THEME_FAMILIES, Theme, available_theme_names, create_starter_custom_theme,
-    custom_theme_names, load_theme,
+    BUNDLED_THEMES, THEME_FAMILIES, Theme, ThemeSemanticColors, available_theme_names,
+    create_starter_custom_theme, custom_theme_names, load_theme,
 };
 pub use watch::ConfigWatcher;
 
@@ -58,5 +58,72 @@ mod tests {
             let t = load_theme(name, dir).expect("bundled theme should parse");
             assert_eq!(t.ansi.len(), 16);
         }
+    }
+
+    #[test]
+    fn nested_inline_tables_and_empty_widgets_persist() {
+        let raw = "outer = { inner = { val = 1, drop_me = 2 } }\n";
+        let updated = set_toml_value(raw, &["outer", "inner", "val"], 42i64.into()).unwrap();
+        let updated = remove_toml_value(&updated, &["outer", "inner", "drop_me"]).unwrap();
+        assert!(updated.contains("val = 42"));
+        assert!(!updated.contains("drop_me"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "delphin-cfg-test-{}.toml",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        save_widgets_to_config(&tmp, &[]).unwrap();
+        let (cfg, err) = load_config(&tmp);
+        assert!(err.is_none(), "{err:?}");
+        assert!(cfg.widget.is_empty());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn sanitizes_nan_and_extreme_config_values() {
+        let (cfg, err) = parse_config_str(
+            "scrollback = 99999999\n[font]\nsize = nan\nline_height = 0.0\n[window]\nopacity = -5.0\n",
+        );
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(cfg.scrollback, 500_000);
+        assert_eq!(cfg.font.size, 14.0);
+        assert_eq!(cfg.font.line_height, 0.8);
+        assert_eq!(cfg.window.opacity, 0.1);
+    }
+
+    #[test]
+    fn theme_light_detection_semantics_and_collision_safe_custom_creation() {
+        let dir = std::env::temp_dir().join(format!(
+            "delphin-theme-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mocha = load_theme("catppuccin-mocha", &dir).unwrap();
+        let latte = load_theme("catppuccin-latte", &dir).unwrap();
+        assert!(!mocha.is_light());
+        assert!(latte.is_light());
+        let sem = mocha.semantic_colors();
+        assert_eq!(sem.danger, mocha.ansi[1]);
+        assert_eq!(sem.success, mocha.ansi[2]);
+
+        let p1 = create_starter_custom_theme(&dir, "custom").unwrap();
+        let p2 = create_starter_custom_theme(&dir, "custom").unwrap();
+        assert_eq!(p1.file_name().unwrap(), "custom.toml");
+        assert_eq!(p2.file_name().unwrap(), "custom-2.toml");
+        assert!(create_starter_custom_theme(&dir, "../escape").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_dir_override_updates_default_config_paths() {
+        let custom = std::path::PathBuf::from("/tmp/delphin-dev-override-test");
+        set_config_dir_override(custom.clone());
+        assert_eq!(default_config_dir(), custom);
+        assert_eq!(default_config_path(), custom.join("config.toml"));
     }
 }

@@ -82,6 +82,7 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     ActionSpec { id: "new_tab", label: "New Tab", default_keys: "cmd-t" },
     ActionSpec { id: "new_window", label: "New Window", default_keys: "cmd-n" },
     ActionSpec { id: "detach_tab", label: "Move Tab to New Window", default_keys: "cmd-shift-n" },
+    ActionSpec { id: "merge_all_windows", label: "Merge All Windows", default_keys: "" },
     ActionSpec { id: "reopen_tab", label: "Reopen Closed Tab", default_keys: "cmd-shift-t" },
     ActionSpec { id: "close_pane", label: "Close Pane / Tab", default_keys: "cmd-w" },
     ActionSpec { id: "close_window", label: "Close Window", default_keys: "cmd-shift-w" },
@@ -122,6 +123,12 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     ActionSpec { id: "resume_agy", label: "Resume agy Session", default_keys: "cmd-shift-g" },
     ActionSpec { id: "jump_waiting_agent", label: "Jump to Next Waiting Agent", default_keys: "cmd-shift-j" },
     ActionSpec { id: "toggle_sidebar", label: "Toggle Agent & Widget Sidebar", default_keys: "cmd-shift-s" },
+    ActionSpec { id: "toggle_quick_terminal", label: "Toggle Quick Terminal", default_keys: "" },
+    ActionSpec { id: "embed_image", label: "Embed GIF / Image Inline", default_keys: "" },
+    ActionSpec { id: "save_session", label: "Save Workspace Session", default_keys: "" },
+    ActionSpec { id: "restore_session", label: "Restore Last Workspace Session", default_keys: "" },
+    ActionSpec { id: "install_hooks", label: "Install Agent Hooks", default_keys: "" },
+    ActionSpec { id: "remove_hooks", label: "Remove Agent Hooks", default_keys: "" },
     ActionSpec { id: "minimize_window", label: "Minimize Window", default_keys: "cmd-m" },
     ActionSpec { id: "toggle_fullscreen", label: "Toggle Fullscreen", default_keys: "ctrl-cmd-f" },
     ActionSpec { id: "open_settings", label: "Settings", default_keys: "cmd-," },
@@ -308,6 +315,8 @@ pub fn format_display_shortcut(spec: &str) -> String {
         "{" => out.push_str("⇧["),
         "}" => out.push_str("⇧]"),
         "_" => out.push_str("⇧-"),
+        "grave" => out.push('`'),
+        "plus" => out.push('+'),
         "enter" => out.push('↩'),
         "tab" => out.push('⇥'),
         "escape" => out.push('⎋'),
@@ -366,11 +375,8 @@ pub fn register_keybindings(custom: &[KeybindConfig], cx: &mut App) {
         KeyBinding::new("cmd-8", Tab8, KEY_CTX),
         KeyBinding::new("cmd-9", Tab9, KEY_CTX),
         KeyBinding::new("cmd-+", ZoomIn, KEY_CTX),
-        KeyBinding::new("cmd-p", TogglePalette, KEY_CTX),
         KeyBinding::new("ctrl-tab", NextTab, KEY_CTX),
         KeyBinding::new("ctrl-shift-tab", PrevTab, KEY_CTX),
-        KeyBinding::new("alt-tab", NextTab, KEY_CTX),
-        KeyBinding::new("alt-shift-tab", PrevTab, KEY_CTX),
     ];
 
     for spec in ACTION_SPECS {
@@ -523,6 +529,7 @@ pub fn register_menus(cx: &mut App) {
                 MenuItem::action("Copy Last Command Output", CopyLastOutput),
                 MenuItem::action("Send Last Output to agy", SendOutputToAgy),
                 MenuItem::action("Command Snippets...", OpenSnippets),
+                MenuItem::action("Embed GIF / Image Inline...", EmbedImage),
                 MenuItem::action("Instant Replay", ToggleReplay),
                 MenuItem::action("Paste History...", PasteHistory),
                 MenuItem::separator(),
@@ -542,6 +549,7 @@ pub fn register_menus(cx: &mut App) {
                 MenuItem::action("Resume agy Session...", ResumeAgySession),
                 MenuItem::action("Jump to Next Waiting Agent", JumpNextWaitingAgent),
                 MenuItem::action("Toggle Agent Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle Quick Terminal", ToggleQuickTerminal),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
@@ -560,6 +568,9 @@ pub fn register_menus(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Move Tab to New Window", DetachTabToNewWindow),
                 MenuItem::action("Merge All Windows", MergeAllWindows),
+                MenuItem::separator(),
+                MenuItem::action("Save Workspace Session", SaveSession),
+                MenuItem::action("Restore Last Workspace Session", RestoreSession),
                 MenuItem::separator(),
                 MenuItem::action("Next Tab", NextTab),
                 MenuItem::action("Previous Tab", PrevTab),
@@ -583,11 +594,18 @@ mod tests {
         assert_eq!(format_display_shortcut("ctrl-cmd-left"), "⌃⌘←");
 
         for spec in ACTION_SPECS {
+            if !spec.default_keys.is_empty() {
+                assert!(
+                    build_binding(spec.default_keys, spec.id).is_some(),
+                    "failed to build default binding for {} ({})",
+                    spec.id,
+                    spec.default_keys
+                );
+            }
             assert!(
-                build_binding(spec.default_keys, spec.id).is_some(),
-                "failed to build default binding for {} ({})",
-                spec.id,
-                spec.default_keys
+                build_binding("cmd-p", spec.id).is_some(),
+                "action {} is missing from build_binding",
+                spec.id
             );
         }
     }

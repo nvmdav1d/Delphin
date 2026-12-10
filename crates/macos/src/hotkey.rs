@@ -3,6 +3,8 @@
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
 
+use objc2::MainThreadMarker;
+
 type OSStatus = i32;
 type EventTargetRef = *mut c_void;
 type EventHandlerCallRef = *mut c_void;
@@ -53,8 +55,15 @@ unsafe extern "C" {
     fn UnregisterEventHotKey(in_hot_key: EventHotKeyRef) -> OSStatus;
 }
 
-static HOTKEY_TX: OnceLock<smol::channel::Sender<()>> = OnceLock::new();
-static CURRENT_HOTKEY: Mutex<usize> = Mutex::new(0);
+#[derive(Clone, Copy)]
+struct RegisteredHotkey {
+    hk_ref: usize,
+    key_code: u32,
+    modifiers: u32,
+}
+
+static HOTKEY_TX: Mutex<Option<smol::channel::Sender<()>>> = Mutex::new(None);
+static CURRENT_HOTKEY: Mutex<Option<RegisteredHotkey>> = Mutex::new(None);
 static HANDLER_INSTALLED: OnceLock<()> = OnceLock::new();
 
 unsafe extern "C" fn hotkey_callback(
@@ -62,7 +71,9 @@ unsafe extern "C" fn hotkey_callback(
     _event: EventRef,
     _user_data: *mut c_void,
 ) -> OSStatus {
-    if let Some(tx) = HOTKEY_TX.get() {
+    if let Ok(guard) = HOTKEY_TX.try_lock()
+        && let Some(tx) = guard.as_ref()
+    {
         let _ = tx.try_send(());
     }
     0
@@ -72,15 +83,28 @@ unsafe extern "C" fn hotkey_callback(
 /// Returns a receiver that fires whenever the hotkey is pressed from any app.
 pub fn register_global_hotkey(spec: &str) -> Option<smol::channel::Receiver<()>> {
     let (tx, rx) = smol::channel::bounded(8);
-    let _ = HOTKEY_TX.set(tx);
+    if let Ok(mut guard) = HOTKEY_TX.lock() {
+        *guard = Some(tx);
+    }
     rebind_global_hotkey(spec).then_some(rx)
 }
 
 /// Rebind the global hotkey live (unregisters any previous registration first).
 pub fn rebind_global_hotkey(spec: &str) -> bool {
+    if MainThreadMarker::new().is_none() {
+        return false;
+    }
     let Some((key_code, modifiers)) = parse_hotkey(spec) else {
         return false;
     };
+
+    let mut guard = CURRENT_HOTKEY.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = *guard
+        && prev.key_code == key_code
+        && prev.modifiers == modifiers
+    {
+        return true;
+    }
 
     unsafe {
         let target = GetApplicationEventTarget();
@@ -104,22 +128,23 @@ pub fn rebind_global_hotkey(spec: &str) -> bool {
             let _ = HANDLER_INSTALLED.set(());
         }
 
-        if let Ok(mut guard) = CURRENT_HOTKEY.lock() {
-            if *guard != 0 {
-                let _ = UnregisterEventHotKey(*guard as EventHotKeyRef);
-                *guard = 0;
-            }
-            let hk_id = EventHotKeyID {
-                signature: u32::from_be_bytes(*b"DLPH"),
-                id: 1,
-            };
-            let mut hk_ref: EventHotKeyRef = std::ptr::null_mut();
-            let status = RegisterEventHotKey(key_code, modifiers, hk_id, target, 0, &mut hk_ref);
-            if status != 0 {
-                return false;
-            }
-            *guard = hk_ref as usize;
+        if let Some(prev) = guard.take() {
+            let _ = UnregisterEventHotKey(prev.hk_ref as EventHotKeyRef);
         }
+        let hk_id = EventHotKeyID {
+            signature: u32::from_be_bytes(*b"DLPH"),
+            id: 1,
+        };
+        let mut hk_ref: EventHotKeyRef = std::ptr::null_mut();
+        let status = RegisterEventHotKey(key_code, modifiers, hk_id, target, 0, &mut hk_ref);
+        if status != 0 {
+            return false;
+        }
+        *guard = Some(RegisteredHotkey {
+            hk_ref: hk_ref as usize,
+            key_code,
+            modifiers,
+        });
     }
     true
 }
@@ -128,16 +153,44 @@ pub fn rebind_global_hotkey(spec: &str) -> bool {
 pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
     let mut mods = 0u32;
     let mut key_code = None;
-    for part in spec.split('-').map(|s| s.trim().to_ascii_lowercase()) {
+    let mut is_fn_key = false;
+    for raw in spec.split('-') {
+        let part = raw.trim().to_ascii_lowercase();
+        if part.is_empty() {
+            return None;
+        }
         match part.as_str() {
             "alt" | "opt" | "option" => mods |= OPTION_KEY,
             "cmd" | "command" | "super" => mods |= CMD_KEY,
             "ctrl" | "control" => mods |= CONTROL_KEY,
             "shift" => mods |= SHIFT_KEY,
-            k => key_code = mac_keycode(k),
+            k => {
+                if key_code.is_some() {
+                    return None;
+                }
+                is_fn_key = matches!(
+                    k,
+                    "f1" | "f2"
+                        | "f3"
+                        | "f4"
+                        | "f5"
+                        | "f6"
+                        | "f7"
+                        | "f8"
+                        | "f9"
+                        | "f10"
+                        | "f11"
+                        | "f12"
+                );
+                key_code = Some(mac_keycode(k)?);
+            }
         }
     }
-    Some((key_code?, mods))
+    let code = key_code?;
+    if mods == 0 && !is_fn_key {
+        return None;
+    }
+    Some((code, mods))
 }
 
 fn mac_keycode(key: &str) -> Option<u32> {
@@ -165,21 +218,46 @@ fn mac_keycode(key: &str) -> Option<u32> {
         "4" => 21,
         "6" => 22,
         "5" => 23,
+        "equal" | "=" => 24,
         "9" => 25,
         "7" => 26,
+        "minus" => 27,
         "8" => 28,
         "0" => 29,
+        "rightbracket" | "]" => 30,
         "o" => 31,
         "u" => 32,
+        "leftbracket" | "[" => 33,
         "i" => 34,
         "p" => 35,
+        "return" | "enter" => 36,
         "l" => 37,
         "j" => 38,
+        "quote" | "'" => 39,
         "k" => 40,
+        "semicolon" | ";" => 41,
+        "backslash" | "\\" => 42,
+        "comma" | "," => 43,
+        "slash" | "/" => 44,
         "n" => 45,
         "m" => 46,
+        "period" | "." => 47,
+        "tab" => 48,
         "space" => 49,
         "`" | "grave" => 50,
+        "escape" | "esc" => 53,
+        "f5" => 96,
+        "f6" => 97,
+        "f7" => 98,
+        "f3" => 99,
+        "f8" => 100,
+        "f9" => 101,
+        "f11" => 103,
+        "f10" => 109,
+        "f12" => 111,
+        "f1" => 122,
+        "f2" => 120,
+        "f4" => 118,
         _ => return None,
     })
 }
@@ -193,5 +271,15 @@ mod tests {
         let (code, mods) = parse_hotkey("alt-d").unwrap();
         assert_eq!(code, 2);
         assert_eq!(mods, OPTION_KEY);
+        assert_eq!(parse_hotkey("f5"), Some((96, 0)));
+    }
+
+    #[test]
+    fn rejects_invalid_and_unmodified_hotkeys() {
+        assert!(parse_hotkey("foo-d").is_none());
+        assert!(parse_hotkey("d").is_none());
+        assert!(parse_hotkey("alt-d-x").is_none());
+        assert!(parse_hotkey("alt-").is_none());
+        assert!(parse_hotkey("").is_none());
     }
 }

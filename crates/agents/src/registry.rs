@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use delphin_ipc::{AgentHookEvent, AgentKind};
 
-use crate::detect::{detect_foreground_agent, foreground_process_name};
+use crate::detect::inspect_foreground;
 use crate::state::{AgentSession, AgentState};
 
 /// Notification trigger emitted by `AgentRegistry` when a pane enters `NeedsInput` or `Done`.
@@ -102,12 +102,19 @@ impl AgentRegistry {
 
     /// Poll a pane's PTY fd (Layer 1). Returns `true` if registry state changed.
     pub fn poll_pane(&mut self, pane_id: &str, raw_fd: RawFd, cwd: Option<String>) -> bool {
-        match detect_foreground_agent(raw_fd) {
+        let (detected, is_shell) = inspect_foreground(raw_fd);
+        match detected {
             Some(kind) => {
                 if let Some(sess) = self.sessions.get_mut(pane_id) {
                     sess.missed_polls = 0;
                     if let Some(c) = cwd {
                         sess.cwd = Some(c);
+                    }
+                    if !sess.hook_driven && sess.agent != kind {
+                        sess.agent = kind;
+                        sess.state = AgentState::Detected;
+                        sess.last_activity = std::time::Instant::now();
+                        return true;
                     }
                     sess.tick_idle(Duration::from_secs(6))
                 } else {
@@ -117,11 +124,6 @@ impl AgentRegistry {
                 }
             }
             None => {
-                let fg_proc = foreground_process_name(raw_fd);
-                let is_shell = fg_proc.as_deref().is_some_and(|name| {
-                    let trimmed = name.trim_start_matches('-').to_ascii_lowercase();
-                    matches!(trimmed.as_str(), "fish" | "zsh" | "bash" | "sh" | "login")
-                });
                 if let Some(sess) = self.sessions.get_mut(pane_id) {
                     if !sess.hook_driven {
                         // Allow newly-launched agents a brief startup window before expiring.

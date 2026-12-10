@@ -60,7 +60,7 @@ footprint "$PID" | head -n 16
 - **7.9 MB native binary**: Compiled Rust with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
 - **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on coalesced PTY `Wakeup` events or user input, with a per-row `ShapedLine` cache to avoid redraw storms. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
 - **Fast text shaping**: Invisible trailing spaces on terminal rows are trimmed (with `TextRun` bounds adjusted) before CoreText `shape_line`, and `PrepaintScratch` reuses row buffers across frames to avoid per-frame reallocations.
-- **Zero-overhead hot paths**: `HOME`/`USER` lookups and normalized keybind strings are cached in `OnceLock` (no per-frame env syscalls or leaks on config hot-reload), and custom shell widgets track in-flight jobs so slow commands never pile up threads.
+- **Zero-overhead hot paths**: `HOME`/`USER` lookups, bundled themes (`OnceLock`), `Config`, and normalized keybind strings are cached (no per-frame env syscalls or TOML re-parses), while hardware, `proc_pidpath`, git worktree, and custom shell widget polling all run off the UI thread.
 - **Instant hook CLI (`delphin-notify`)**: A 523 KB synchronous Rust binary with no async runtime, keeping coding-agent hook latency near zero and acting as a no-op outside Delphin.
 - **Incremental transcript tracking**: `agy` usage parsing seeks from the last byte offset of `transcript.jsonl` rather than re-reading full logs, while live 5-hour quota checks run off the UI thread.
 
@@ -82,7 +82,7 @@ footprint "$PID" | head -n 16
   - Supports **iTerm2 `OSC 1337;File=inline=1`** and **Kitty Graphics Protocol (`APC G`)** with chunking, zlib decompression, and 0%-idle-CPU animated GIF playback.
   - Embed images/GIFs via `delphin-notify --img <path>`, `⌘⇧I`, or **Option+Drop** (normal drag-and-drop shell-escapes file paths).
   - Optional animated GIF/image background wallpaper with configurable opacity.
-- **Hot-Reloaded TOML Config & Settings UI**: Edit `~/.config/delphin/config.toml` directly or via the in-app Settings UI (`⌘,`) with comment-preserving `toml_edit` writes, bundled & custom themes, custom shell widgets, and live keybind recording with conflict detection.
+- **Hot-Reloaded TOML Config & Settings UI**: Edit `~/.config/delphin/config.toml` directly or via the responsive in-app Settings UI (`⌘,`) with comment-preserving `toml_edit` writes, 16 bundled Light/Dark themes with adaptive semantic colors, custom themes & shell widgets, and live keybind recording with conflict detection.
 
 ## Workspace Layout
 
@@ -114,7 +114,7 @@ open target/release/Delphin.app
 
 | Action | Shortcut |
 | --- | --- |
-| Command Palette | `⌘P` or `⌘⇧P` |
+| Command Palette | `⌘⇧P` |
 | Agent Launcher | `⌘⇧A` |
 | Jump to Next Waiting Agent | `⌘⇧J` |
 | Toggle Agent & Widget Sidebar | `⌘⇧S` |
@@ -124,7 +124,7 @@ open target/release/Delphin.app
 | Split Vertically / Horizontally | `⌘D` / `⌘⇧D` |
 | Resize Split Pane | `⌃⌘←/→/↑/↓` |
 | Switch Tabs 1–9 (Last Tab: 9) | `⌘1`–`⌘9` |
-| Next / Previous Tab | `⌥Tab` / `⌥⇧Tab` |
-| Embed Image / GIF | `⌘⇧I` |
+| Next / Previous Tab | `⌘}` / `⌘{` or `⌃⇥` / `⌃⇧⇥` |
+| Embed Image / GIF | `Option+Drop` or `⌘⇧P` |
 | Find / Clear Scrollback | `⌘F` / `⌘K` |
 | Settings | `⌘,` |

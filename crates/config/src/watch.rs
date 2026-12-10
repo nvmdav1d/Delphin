@@ -19,13 +19,14 @@ impl ConfigWatcher {
                 && (ev.kind.is_modify() || ev.kind.is_create() || ev.kind.is_remove())
                 && ev.paths.iter().any(|p| {
                     p.file_name().and_then(|n| n.to_str()) == Some("config.toml")
-                        || p.components().any(|c| c.as_os_str() == "themes")
+                        || (p.components().any(|c| c.as_os_str() == "themes")
+                            && p.extension().and_then(|e| e.to_str()) == Some("toml"))
                 })
             {
                 let _ = tx.try_send(());
             }
         })?;
-        watcher.watch(&config_dir, RecursiveMode::NonRecursive)?;
+        watcher.watch(&config_dir, RecursiveMode::Recursive)?;
         Ok(Self {
             _watcher: watcher,
             rx,

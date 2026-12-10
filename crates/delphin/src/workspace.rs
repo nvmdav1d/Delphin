@@ -115,6 +115,15 @@ pub fn load_saved_window_bounds() -> Option<Bounds<Pixels>> {
     }
 }
 
+fn contains_token(haystack: &str, pat: &str) -> bool {
+    if pat.contains('@') || pat.contains('/') || pat.contains('-') || pat.contains('.') {
+        return haystack.contains(pat);
+    }
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == pat)
+}
+
 fn tab_is_dangerous(
     tab: &Tab,
     pane_processes: &HashMap<String, String>,
@@ -133,7 +142,10 @@ fn tab_is_dangerous(
         .unwrap_or_default();
     patterns.iter().any(|p| {
         let pat = p.trim().to_ascii_lowercase();
-        !pat.is_empty() && (title.contains(&pat) || cwd.contains(&pat) || proc_name.contains(&pat))
+        !pat.is_empty()
+            && (contains_token(&title, &pat)
+                || contains_token(&cwd, &pat)
+                || contains_token(&proc_name, &pat))
     })
 }
 
@@ -258,6 +270,7 @@ pub struct Workspace {
     toast_gen: u64,
     dark_mode: bool,
     theme: Theme,
+    cached_palette: delphin_term::TerminalPalette,
     sock_path: String,
     pub tabs: Vec<Tab>,
     active_tab: usize,
@@ -303,6 +316,7 @@ impl Workspace {
         initial_tab: Option<Tab>,
         initial_cwd: Option<PathBuf>,
         allow_restore: bool,
+        force_onboarding: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -310,6 +324,7 @@ impl Workspace {
         let (config, config_error) = load_config(&cfg_path);
         let dark_mode = is_dark_mode();
         let theme = resolve_theme(&config, dark_mode);
+        let cached_palette = theme_to_palette(&theme);
         let watcher = ConfigWatcher::watch(default_config_dir()).ok();
 
         if let Some(ref w) = watcher {
@@ -361,10 +376,11 @@ impl Workspace {
         })
         .detach();
 
-        // Check first-launch Initial Setup Wizard (only on fresh primary launch when not yet completed).
-        let initial_overlay = if allow_restore
-            && !config.setup_completed
-            && config.agents.hooks_consent == HooksConsent::Ask
+        // Check first-launch Initial Setup Wizard (or forced via `--first-start` / `DELPHIN_FIRST_START=1`).
+        let initial_overlay = if force_onboarding
+            || (allow_restore
+                && !config.setup_completed
+                && config.agents.hooks_consent == HooksConsent::Ask)
         {
             Some(OverlayMode::Onboarding(
                 crate::onboarding::build_initial_onboarding_state(),
@@ -392,6 +408,7 @@ impl Workspace {
             toast_gen: 0,
             dark_mode,
             theme,
+            cached_palette,
             sock_path,
             tabs: Vec::new(),
             active_tab: 0,
@@ -792,6 +809,7 @@ impl Workspace {
         if now_dark != self.dark_mode {
             self.dark_mode = now_dark;
             self.theme = resolve_theme(&self.config, self.dark_mode);
+            self.cached_palette = theme_to_palette(&self.theme);
             self.apply_style_to_all_panes(cx);
         }
     }
@@ -963,9 +981,13 @@ impl Workspace {
             let _ = rebind_global_hotkey(&cfg.quick_terminal.hotkey);
         }
         register_keybindings(&cfg.keybind, cx);
+        if cx.has_global::<AppState>() {
+            cx.global_mut::<AppState>().config = cfg.clone();
+        }
         self.config = cfg;
         self.config_error = err;
         self.theme = resolve_theme(&self.config, self.dark_mode);
+        self.cached_palette = theme_to_palette(&self.theme);
         self.sync_background_image(cx);
         self.apply_style_to_all_panes(cx);
         self.update_pane_badges(cx);
@@ -2652,7 +2674,7 @@ impl Workspace {
         }
         if key == "escape" {
             if matches!(self.overlay, Some(OverlayMode::Onboarding(_))) {
-                self.skip_onboarding(cx);
+                self.skip_onboarding(window, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -3088,6 +3110,7 @@ impl Workspace {
             let tab_el = div()
                 .id(gpui::SharedString::from(format!("tab-{}", tab.id)))
                 .flex_shrink_0()
+                .max_w(px(210.0))
                 .flex()
                 .items_center()
                 .gap_1p5()
@@ -3153,7 +3176,14 @@ impl Workspace {
                 })
                 .children(agent_indicator)
                 .children(danger_badge)
-                .child(title)
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(title),
+                )
                 .children(split_badge)
                 .child(
                     div()
@@ -3223,9 +3253,9 @@ impl Workspace {
             });
 
         let sidebar_label = if waiting_count > 0 {
-            format!("✦ {waiting_count}")
+            format!("◎ {waiting_count}")
         } else {
-            "✦".to_string()
+            "◎".to_string()
         };
 
         let icon_btn = |id: &'static str, label: &'static str| {
@@ -3333,7 +3363,7 @@ impl Workspace {
                         })),
                     )
                     .child(
-                        icon_btn("palette-btn", "⌘P").on_click(cx.listener(|ws, _, window, cx| {
+                        icon_btn("palette-btn", "⌘⇧P").on_click(cx.listener(|ws, _, window, cx| {
                             ws.overlay = Some(OverlayMode::CommandPalette {
                                 query: String::new(),
                                 selected: 0,
@@ -3411,7 +3441,8 @@ impl Workspace {
             cwd_display
         };
 
-        let mut right_widgets = div().flex().flex_shrink_0().items_center().gap_1p5();
+        let is_light = fg.l < 0.5;
+        let mut right_widgets = div().flex().min_w_0().overflow_hidden().items_center().gap_1p5();
 
         for w in self
             .config
@@ -3429,7 +3460,7 @@ impl Workspace {
 
                 let quota_el = if let Some(b) = five_hour {
                     let rem_pct = b.remaining_percent();
-                    let rem_col = quota_remaining_color(b.remaining_fraction);
+                    let rem_col = quota_remaining_color(b.remaining_fraction, is_light);
                     let reset_suffix = b
                         .time_until_reset(now_secs)
                         .map(|r| format!(" · {r}"))
@@ -3473,16 +3504,17 @@ impl Workspace {
                 if let Some(u) = display_usage {
                     let ratio = u.context_ratio();
                     let pct = (ratio * 100.0).round() as u32;
-                    let bar_color = context_bar_color(ratio);
+                    let bar_color = context_bar_color(ratio, is_light);
                     let run_icon = if u.is_running {
                         SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
                     } else {
                         "●"
                     };
-                    let run_color = if u.is_running {
-                        delphin_term::hex(0x89b4fa)
-                    } else {
-                        delphin_term::hex(0xa6e3a1)
+                    let run_color = match (u.is_running, is_light) {
+                        (true, true) => delphin_term::hex(0x1e66f5),
+                        (true, false) => delphin_term::hex(0x89b4fa),
+                        (false, true) => delphin_term::hex(0x40a02b),
+                        (false, false) => delphin_term::hex(0xa6e3a1),
                     };
                     let cost_badge = u.cost_usd.filter(|&c| c > 0.0).map(|c| {
                         div()
@@ -3512,7 +3544,15 @@ impl Workspace {
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .child(u.agent.display_name()),
                             )
-                            .child(div().text_color(fg.opacity(0.85)).child(u.model.clone()))
+                            .child(
+                                div()
+                                    .max_w(px(130.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_color(fg.opacity(0.85))
+                                    .child(u.model.clone()),
+                            )
                             .child(
                                 div()
                                     .w(px(44.0))
@@ -3588,7 +3628,7 @@ impl Workspace {
                         {
                             accent.opacity(0.16)
                         } else {
-                            fg.opacity(0.03)
+                            gpui::transparent_black()
                         })
                         .hover(|s| s.bg(fg.opacity(0.10)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3601,7 +3641,7 @@ impl Workspace {
                                 .filter(|s| !s.is_empty())
                                 .map(|ic| div().text_color(text_col).child(ic.clone())),
                         )
-                        .child(div().text_color(fg.opacity(0.5)).child(w.label.clone()))
+                        .child(div().text_color(fg.opacity(0.68)).child(w.label.clone()))
                         .children(bar)
                         .child(div().text_color(text_col).child(val.text)),
                 );
@@ -3626,10 +3666,11 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(100.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_color(fg.opacity(0.65))
+                    .text_ellipsis()
+                    .text_color(fg.opacity(0.72))
                     .child(left_label),
             )
             .child(right_widgets)
@@ -3650,11 +3691,12 @@ impl Workspace {
         spinner_tick: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let is_light = fg.l < 0.5;
         let border = fg.opacity(0.08);
         let card_bg = fg.opacity(0.04);
         let card_hover = fg.opacity(0.08);
-        let muted = fg.opacity(0.55);
-        let section_hdr = fg.opacity(0.46);
+        let muted = fg.opacity(0.66);
+        let section_hdr = fg.opacity(0.68);
         let (working_cnt, waiting_cnt, done_cnt) = counts;
 
         let focused_agy = self.focused_widget.as_deref() == Some("agy_tokens");
@@ -3676,7 +3718,7 @@ impl Workspace {
                             continue;
                         };
                         let rem_pct = b5.remaining_percent();
-                        let rem_col = quota_remaining_color(b5.remaining_fraction);
+                        let rem_col = quota_remaining_color(b5.remaining_fraction, is_light);
                         let reset_label = match b5.time_until_reset(now_secs) {
                             Some(r) => format!("Resets in {r}"),
                             None => "Full capacity".to_string(),
@@ -3811,7 +3853,7 @@ impl Workspace {
             let roll_24h = agy_snap.rolling_24h_for(cur_agent);
             let ratio = u.context_ratio();
             let pct = ratio * 100.0;
-            let bar_color = context_bar_color(ratio);
+            let bar_color = context_bar_color(ratio, is_light);
             let status_badge = if u.is_running {
                 format!("{} RUNNING", SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
             } else {
@@ -3842,7 +3884,10 @@ impl Workspace {
                 (AgentKind::Claude, "Claude"),
                 (AgentKind::Opencode, "OpenCode"),
             ] {
-                if agy_snap.active_for(kind).is_none() && cur_agent != kind {
+                if agy_snap.active_for(kind).is_none()
+                    && agy_snap.recent_for(kind).is_empty()
+                    && cur_agent != kind
+                {
                     continue;
                 }
                 let is_sel = cur_agent == kind;
@@ -4374,7 +4419,6 @@ impl Workspace {
                 .w(px(sidebar_w))
                 .h_full()
                 .min_h_0()
-                .overflow_y_scroll()
                 .bg(bg.opacity(0.97))
                 .when(on_left, |el| el.border_r_1())
                 .when(!on_left, |el| el.border_l_1())
@@ -4426,7 +4470,14 @@ impl Workspace {
                                 })),
                         ),
                 )
-                .child(detail_body)
+                .child(
+                    div()
+                        .id("sidebar-detail-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(detail_body),
+                )
                 .into_any_element();
         }
 
@@ -5121,32 +5172,10 @@ impl Workspace {
             .gap_2()
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(fg.opacity(0.46))
-                            .child(w.label.to_uppercase()),
-                    )
-                    .child(
-                        div()
-                            .id("close-widget-detail")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(muted)
-                            .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
-                            .child("×")
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.focused_widget = None;
-                                cx.notify();
-                            })),
-                    ),
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(fg.opacity(0.75))
+                    .child(w.label.clone()),
             )
             .child(body)
             .into_any_element()
@@ -5173,15 +5202,16 @@ impl Workspace {
                 .id("floating-search-bar")
                 .occlude()
                 .absolute()
-                .top(px(10.0))
+                .top(px(34.0))
                 .right(px(12.0))
-                .w(px(300.0))
+                .w(px(280.0))
+                .max_w_full()
                 .px_2p5()
                 .py_1p5()
                 .rounded_lg()
                 .bg(bg.opacity(0.98))
                 .border_1()
-                .border_color(fg.opacity(0.12))
+                .border_color(fg.opacity(0.14))
                 .shadow_md()
                 .flex()
                 .items_center()
@@ -5197,14 +5227,14 @@ impl Workspace {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_color(if st.query.is_empty() {
-                            fg.opacity(0.45)
+                            fg.opacity(0.55)
                         } else {
                             fg
                         })
                         .child(if st.query.is_empty() {
                             "Find in scrollback…".to_string()
                         } else {
-                            st.query.clone()
+                            format!("{}▌", st.query)
                         }),
                 )
                 .child(div().text_color(fg.opacity(0.55)).child(count_text))
@@ -5273,40 +5303,50 @@ impl Workspace {
                     .mt_2()
                     .max_h(max_h(340.0))
                     .overflow_y_scroll();
-                for (i, item) in items.iter().enumerate() {
-                    let is_sel = i == *selected;
-                    let cmd = item.command;
-                    let shortcut_text = item
-                        .action_id
-                        .map(|aid| {
-                            let (raw, _) = active_keys_for(aid, &self.config.keybind);
-                            format_display_shortcut(&raw)
-                        })
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| item.fallback_shortcut.to_string());
+                if items.is_empty() {
                     rows = rows.child(
                         div()
-                            .id(gpui::SharedString::from(format!("pal-{i}")))
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(if is_sel {
-                                accent.opacity(0.25)
-                            } else {
-                                gpui::transparent_black()
-                            })
+                            .p_2()
                             .text_xs()
-                            .text_color(fg)
-                            .child(item.title)
-                            .child(div().text_color(fg.opacity(0.55)).child(shortcut_text))
-                            .on_click(cx.listener(move |ws, _, window, cx| {
-                                ws.execute_palette_command(cmd, LaunchTarget::NewTab, window, cx);
-                            })),
+                            .text_color(fg.opacity(0.6))
+                            .child("No matching commands"),
                     );
+                } else {
+                    for (i, item) in items.iter().enumerate() {
+                        let is_sel = i == *selected;
+                        let cmd = item.command;
+                        let shortcut_text = item
+                            .action_id
+                            .map(|aid| {
+                                let (raw, _) = active_keys_for(aid, &self.config.keybind);
+                                format_display_shortcut(&raw)
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| item.fallback_shortcut.to_string());
+                        rows = rows.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("pal-{i}")))
+                                .flex()
+                                .justify_between()
+                                .items_center()
+                                .px_3()
+                                .py_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .bg(if is_sel {
+                                    accent.opacity(0.25)
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_xs()
+                                .text_color(fg)
+                                .child(item.title)
+                                .child(div().text_color(fg.opacity(0.6)).child(shortcut_text))
+                                .on_click(cx.listener(move |ws, _, window, cx| {
+                                    ws.execute_palette_command(cmd, LaunchTarget::NewTab, window, cx);
+                                })),
+                        );
+                    }
                 }
 
                 div()
@@ -5336,7 +5376,7 @@ impl Workspace {
                             .child(if query.is_empty() {
                                 "Type a command…".to_string()
                             } else {
-                                query.clone()
+                                format!("{query}▌")
                             }),
                     )
                     .child(rows)
@@ -5687,17 +5727,24 @@ impl Workspace {
                     .iter()
                     .filter(|s| crate::palette::fuzzy_matches(query, s))
                     .collect();
-                let mut rows = div().flex().flex_col().gap_1().mt_2();
+                let mut rows = div()
+                    .id("ph-rows-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .mt_2()
+                    .max_h(max_h(340.0))
+                    .overflow_y_scroll();
                 if filtered.is_empty() {
                     rows = rows.child(
                         div()
                             .p_2()
                             .text_xs()
-                            .text_color(fg.opacity(0.55))
+                            .text_color(fg.opacity(0.6))
                             .child("No paste history yet — paste something in a terminal first."),
                     );
                 } else {
-                    for (idx, item) in filtered.iter().take(12).enumerate() {
+                    for (idx, item) in filtered.iter().enumerate() {
                         let is_sel = idx == *selected;
                         let text_clone = (*item).clone();
                         let preview: String = item.replace('\n', " ↵ ").chars().take(70).collect();
@@ -5735,8 +5782,6 @@ impl Workspace {
                 div()
                     .id("paste-history-modal")
                     .w(max_w(500.0))
-                    .max_h(max_h(460.0))
-                    .overflow_y_scroll()
                     .bg(bg.opacity(0.98))
                     .border_1()
                     .border_color(border)
@@ -5770,7 +5815,7 @@ impl Workspace {
                             .child(if query.is_empty() {
                                 "Filter clipboard snippets…".to_string()
                             } else {
-                                query.clone()
+                                format!("{query}▌")
                             }),
                     )
                     .child(rows)
@@ -5786,17 +5831,24 @@ impl Workspace {
                             || crate::palette::fuzzy_matches(query, &s.command)
                     })
                     .collect();
-                let mut rows = div().flex().flex_col().gap_1().mt_2();
+                let mut rows = div()
+                    .id("snip-rows-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .mt_2()
+                    .max_h(max_h(340.0))
+                    .overflow_y_scroll();
                 if filtered.is_empty() {
                     rows = rows.child(
                         div()
                             .p_2()
                             .text_xs()
-                            .text_color(fg.opacity(0.55))
+                            .text_color(fg.opacity(0.6))
                             .child("No matching snippets. Add [[snippet]] entries in config.toml."),
                     );
                 } else {
-                    for (idx, snip) in filtered.iter().take(12).enumerate() {
+                    for (idx, snip) in filtered.iter().enumerate() {
                         let is_sel = idx == *selected;
                         let cmd_clone = snip.command.clone();
                         rows = rows.child(
@@ -5915,7 +5967,7 @@ impl Workspace {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(format!("Instant Replay — Frame {} / {}", cur + 1, total)),
+                                    .child(format!("Instant Replay · Frame {} / {}", cur + 1, total)),
                             )
                             .child(
                                 div()
@@ -6033,15 +6085,7 @@ impl Workspace {
                     cx,
                 ))
                 .into_any_element(),
-            OverlayMode::Onboarding(st) => crate::onboarding::render_onboarding_modal(
-                st,
-                &self.config,
-                self.effective_dark_mode(),
-                bg,
-                fg,
-                accent,
-                cx,
-            ),
+            OverlayMode::Onboarding(_) => div().into_any_element(),
         };
 
         Some(
@@ -6060,6 +6104,7 @@ impl Workspace {
                     cx.listener(|ws, _, window, cx| {
                         cx.stop_propagation();
                         ws.overlay = None;
+                        ws.widget_draft = None;
                         ws.recording_keybind = None;
                         ws.focus_active_pane(window, cx);
                         cx.notify();
@@ -6103,7 +6148,7 @@ impl Render for Workspace {
             self.last_bg_appearance = Some(desired_bg);
         }
 
-        let palette = theme_to_palette(&self.theme);
+        let palette = &self.cached_palette;
         let bg = palette.background;
         let fg = palette.foreground;
         let accent = self
@@ -6243,14 +6288,35 @@ impl Render for Workspace {
                     .child(format!("↗ Release to open '{}' in new window", d.title))
             });
 
+        let toast_right = if self.sidebar_open
+            && self.config.window.sidebar_position == SidebarPosition::Right
+        {
+            self.sidebar_width_px() + 16.0
+        } else {
+            16.0
+        };
+        let toast_bottom = if self.config.window.show_statusbar
+            && self.config.window.statusbar_position == BarPosition::Bottom
+        {
+            34.0
+        } else {
+            16.0
+        };
+        let is_err_toast = self.config_error.is_some();
+        let toast_accent = if is_err_toast {
+            context_bar_color(1.0, fg.l < 0.5)
+        } else {
+            accent
+        };
         let banner_text = self.config_error.clone().or_else(|| self.toast.clone());
         let floating_toast = banner_text.map(|msg| {
             div()
                 .id("floating-toast-pill")
                 .occlude()
                 .absolute()
-                .top(px(46.0))
-                .right(px(16.0))
+                .bottom(px(toast_bottom))
+                .right(px(toast_right))
+                .max_w(px(420.0))
                 .flex()
                 .items_center()
                 .gap_2()
@@ -6259,15 +6325,15 @@ impl Render for Workspace {
                 .rounded_lg()
                 .bg(bg.opacity(0.97))
                 .border_1()
-                .border_color(accent.opacity(0.55))
+                .border_color(toast_accent.opacity(0.6))
                 .shadow_lg()
                 .text_xs()
                 .text_color(fg)
-                .child(div().text_color(accent).child("●"))
-                .child(msg)
+                .child(div().flex_1().min_w_0().child(msg))
                 .child(
                     div()
                         .id("dismiss-toast")
+                        .flex_shrink_0()
                         .cursor_pointer()
                         .px_1()
                         .rounded_sm()
@@ -6282,7 +6348,7 @@ impl Render for Workspace {
                 .with_animation(
                     gpui::SharedString::from(format!("toast-enter-{}", self.toast_gen)),
                     Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(0.1 + 0.9 * delta).mt(px(-8.0 * (1.0 - delta))),
+                    |el, delta| el.opacity(0.1 + 0.9 * delta).mt(px(8.0 * (1.0 - delta))),
                 )
         });
 
@@ -6339,7 +6405,20 @@ impl Render for Workspace {
 
         let recording = self.recording_keybind.is_some();
 
-        div()
+        let onboarding_screen = match &self.overlay {
+            Some(OverlayMode::Onboarding(st)) => Some(crate::onboarding::render_onboarding_screen(
+                st,
+                &self.config,
+                self.effective_dark_mode(),
+                bg,
+                fg,
+                accent,
+                cx,
+            )),
+            _ => None,
+        };
+
+        let root = div()
             .relative()
             .size_full()
             .flex()
@@ -6351,7 +6430,13 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_workspace_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_workspace_mouse_up))
-            .on_key_down(cx.listener(Self::on_overlay_key_down))
+            .on_key_down(cx.listener(Self::on_overlay_key_down));
+
+        if let Some(screen) = onboarding_screen {
+            return root.child(screen).into_any_element();
+        }
+
+        root
             .on_action(cx.listener(|ws, _: &NewTab, window, cx| {
                 ws.open_tab_in_and_focus(None, None, window, cx);
             }))
@@ -6640,6 +6725,7 @@ impl Render for Workspace {
             .children(floating_toast)
             .children(tab_drag_pill)
             .children(overlay)
+            .into_any_element()
     }
 }
 
@@ -6696,8 +6782,16 @@ fn shorten_home(path: &str) -> String {
     path.to_string()
 }
 
-fn context_bar_color(ratio: f32) -> Hsla {
-    if ratio >= 0.80 {
+fn context_bar_color(ratio: f32, is_light: bool) -> Hsla {
+    if is_light {
+        if ratio >= 0.80 {
+            delphin_term::hex(0xd20f39)
+        } else if ratio >= 0.60 {
+            delphin_term::hex(0xdf8e1d)
+        } else {
+            delphin_term::hex(0x40a02b)
+        }
+    } else if ratio >= 0.80 {
         delphin_term::hex(0xf38ba8)
     } else if ratio >= 0.60 {
         delphin_term::hex(0xfab387)
@@ -6706,8 +6800,16 @@ fn context_bar_color(ratio: f32) -> Hsla {
     }
 }
 
-fn quota_remaining_color(remaining: f32) -> Hsla {
-    if remaining <= 0.15 {
+fn quota_remaining_color(remaining: f32, is_light: bool) -> Hsla {
+    if is_light {
+        if remaining <= 0.15 {
+            delphin_term::hex(0xd20f39)
+        } else if remaining <= 0.40 {
+            delphin_term::hex(0xdf8e1d)
+        } else {
+            delphin_term::hex(0x40a02b)
+        }
+    } else if remaining <= 0.15 {
         delphin_term::hex(0xf38ba8)
     } else if remaining <= 0.40 {
         delphin_term::hex(0xfab387)

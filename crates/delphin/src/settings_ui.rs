@@ -25,7 +25,7 @@ const NAV_ITEMS: &[(SettingsTab, &str, &str)] = &[
     (SettingsTab::Appearance, "◐", "Appearance"),
     (SettingsTab::FontCursor, "Aa", "Font & Cursor"),
     (SettingsTab::ShellInput, ">_", "Shell & Input"),
-    (SettingsTab::Agents, "✦", "Agents & agy"),
+    (SettingsTab::Agents, "◎", "Agents & agy"),
     (SettingsTab::Widgets, "⊞", "Widgets & Panels"),
     (SettingsTab::QuickTerminal, "⬓", "Quick Terminal"),
     (SettingsTab::Shortcuts, "⌘", "Shortcuts"),
@@ -56,7 +56,7 @@ pub fn render_settings_panel(
     // Left navigation sidebar
     let mut nav = div()
         .flex_shrink_0()
-        .w(px(176.0))
+        .w(px(158.0))
         .h_full()
         .bg(sidebar_bg)
         .border_r_1()
@@ -70,9 +70,9 @@ pub fn render_settings_panel(
                 .px_2()
                 .pb_2()
                 .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(muted)
-                .child("SETTINGS"),
+                .child("Settings"),
         );
 
     for &(tab, icon, label) in NAV_ITEMS {
@@ -119,16 +119,47 @@ pub fn render_settings_panel(
         );
     }
 
-    nav = nav.child(div().flex_1()).child(
-        div()
-            .px_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(border)
-            .text_xs()
-            .text_color(muted)
-            .child("~/.config/delphin/config.toml"),
-    );
+    let active_cfg_label = if std::env::var_os("DELPHIN_CONFIG_DIR").is_some() {
+        delphin_config::default_config_path()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        "~/.config/delphin/config.toml".to_string()
+    };
+
+    nav = nav
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("settings-run-setup-wizard")
+                .mx_1()
+                .mb_1p5()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(fg.opacity(0.06))
+                .border_1()
+                .border_color(border)
+                .hover(|s| s.bg(accent.opacity(0.18)).border_color(accent.opacity(0.5)))
+                .text_xs()
+                .text_color(fg.opacity(0.85))
+                .child("Run Setup Wizard…")
+                .on_click(cx.listener(|ws, _, window, cx| {
+                    ws.open_setup_wizard(window, cx);
+                })),
+        )
+        .child(
+            div()
+                .px_2()
+                .pt_2()
+                .border_t_1()
+                .border_color(border)
+                .text_xs()
+                .text_color(muted)
+                .truncate()
+                .child(active_cfg_label),
+        );
 
     let (title, subtitle) = match active_tab {
         SettingsTab::Appearance => ("Appearance", "Themes, translucency, and window spacing"),
@@ -157,9 +188,10 @@ pub fn render_settings_panel(
     };
 
     div()
-        .w(px(740.0))
+        .w_full()
+        .max_w(px(740.0))
         .h(px(520.0))
-        .max_h(px(620.0))
+        .max_h_full()
         .bg(panel_bg)
         .border_1()
         .border_color(border)
@@ -304,8 +336,21 @@ fn toggle_switch(
         .flex()
         .items_center()
         .when(on, |el| el.justify_end().bg(accent))
-        .when(!on, |el| el.justify_start().bg(fg.opacity(0.22)))
-        .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(gpui::white()))
+        .when(!on, |el| {
+            el.justify_start()
+                .bg(fg.opacity(0.22))
+                .border_1()
+                .border_color(fg.opacity(0.18))
+        })
+        .child(
+            div()
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
+                .bg(gpui::white())
+                .border_1()
+                .border_color(fg.opacity(0.16)),
+        )
         .on_click(cx.listener(on_toggle))
         .into_any_element()
 }
@@ -1144,7 +1189,7 @@ fn render_font_cursor(
                         .text_xs()
                         .text_color(fg.opacity(0.5))
                         .child(format!(
-                            "Preview — {} · {:.0}px · {:.2}×",
+                            "Preview · {} · {:.0}px · {:.2}×",
                             cfg.font.family, font_size, line_height
                         )),
                 )
@@ -1167,9 +1212,13 @@ fn render_font_cursor(
                         "font-fam",
                         &[
                             ("Menlo", "Menlo"),
+                            ("SF Mono", "SF Mono"),
+                            ("JetBrains", "JetBrains Mono"),
+                            ("Fira Code", "Fira Code"),
                             ("IBM Plex", "IBM Plex Mono"),
                             ("Monaco", "Monaco"),
-                            ("JetBrains", "JetBrains Mono"),
+                            ("Cascadia", "Cascadia Code"),
+                            ("Meslo", "MesloLGS NF"),
                         ],
                         &cfg.font.family,
                         fg,
@@ -1351,8 +1400,17 @@ fn render_agents(
     let long_cmd = cfg.agents.long_command_seconds;
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
     let statuses = inspect_agent_statuses(&home);
-    let ok_col = delphin_term::hex(0xa6e3a1);
-    let warn_col = delphin_term::hex(0xfab387);
+    let is_light = fg.l < 0.5;
+    let ok_col = if is_light {
+        delphin_term::hex(0x40a02b)
+    } else {
+        delphin_term::hex(0xa6e3a1)
+    };
+    let warn_col = if is_light {
+        delphin_term::hex(0xdf8e1d)
+    } else {
+        delphin_term::hex(0xfab387)
+    };
 
     let status_rows: Vec<AnyElement> = statuses
         .into_iter()
@@ -1415,7 +1473,10 @@ fn render_agents(
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(fg.opacity(0.5))
+                                .text_color(fg.opacity(0.6))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .child(st.config_path.display().to_string()),
                         ),
                 )
@@ -1536,16 +1597,11 @@ fn render_widgets(
 
         const ICONS: &[Option<&str>] = &[
             None,
-            Some("⚡"),
-            Some("🔋"),
-            Some("💾"),
-            Some("🌐"),
-            Some("🐳"),
-            Some("📊"),
-            Some("🔥"),
-            Some("☁"),
-            Some("🎵"),
-            Some("✦"),
+            Some("•"),
+            Some("◈"),
+            Some("▸"),
+            Some("⌥"),
+            Some("◎"),
         ];
         let mut icon_row = div().flex().items_center().gap_1().flex_wrap();
         for (i, &ic) in ICONS.iter().enumerate() {
@@ -1782,9 +1838,9 @@ fn render_widgets(
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(accent)
                             .child(if is_edit {
-                                "EDIT WIDGET / PANEL"
+                                "Edit Widget"
                             } else {
-                                "WIDGET & PANEL CREATOR"
+                                "New Widget"
                             }),
                     )
                     .child(
@@ -2086,6 +2142,8 @@ fn render_widgets(
                 ws.toggle_widget(&id_toggle, cx);
             }));
 
+        let can_up = idx > 0;
+        let can_down = idx + 1 < total_widgets;
         let reorder_btns = div()
             .flex()
             .items_center()
@@ -2096,13 +2154,16 @@ fn render_widgets(
                     .px_1()
                     .py_0p5()
                     .rounded_sm()
-                    .cursor_pointer()
+                    .when(can_up, |el| {
+                        el.cursor_pointer().hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                    })
                     .text_xs()
-                    .text_color(if idx > 0 { muted } else { fg.opacity(0.2) })
-                    .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                    .text_color(if can_up { muted } else { fg.opacity(0.2) })
                     .child("↑")
                     .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.move_widget(&id_up, -1, cx);
+                        if can_up {
+                            ws.move_widget(&id_up, -1, cx);
+                        }
                     })),
             )
             .child(
@@ -2111,17 +2172,20 @@ fn render_widgets(
                     .px_1()
                     .py_0p5()
                     .rounded_sm()
-                    .cursor_pointer()
+                    .when(can_down, |el| {
+                        el.cursor_pointer().hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                    })
                     .text_xs()
-                    .text_color(if idx + 1 < total_widgets {
+                    .text_color(if can_down {
                         muted
                     } else {
                         fg.opacity(0.2)
                     })
-                    .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                     .child("↓")
                     .on_click(cx.listener(move |ws, _, _, cx| {
-                        ws.move_widget(&id_down, 1, cx);
+                        if can_down {
+                            ws.move_widget(&id_down, 1, cx);
+                        }
                     })),
             );
 
@@ -2181,6 +2245,7 @@ fn render_widgets(
                                 .text_color(muted)
                                 .overflow_hidden()
                                 .whitespace_nowrap()
+                                .text_ellipsis()
                                 .child(desc),
                         ),
                 )
@@ -2282,12 +2347,12 @@ fn render_widgets(
                             .gap_2()
                             .child(template_btn(
                                 "tpl-battery",
-                                "🔋 + Battery",
+                                "+ Battery",
                                 WidgetConfig {
                                     id: "battery".into(),
                                     kind: WidgetKind::Command,
                                     label: "Battery".into(),
-                                    icon: Some("🔋".into()),
+                                    icon: None,
                                     command: Some(
                                         "pmset -g batt | grep -o '[0-9]*%' | head -n1".into(),
                                     ),
@@ -2301,12 +2366,12 @@ fn render_widgets(
                             ))
                             .child(template_btn(
                                 "tpl-disk",
-                                "💾 + Disk Free",
+                                "+ Disk Free",
                                 WidgetConfig {
                                     id: "disk".into(),
                                     kind: WidgetKind::Command,
                                     label: "SSD".into(),
-                                    icon: Some("💾".into()),
+                                    icon: None,
                                     command: Some(
                                         "df -h / | awk 'NR==2{print $4\" free (\"$5\")\"}'".into(),
                                     ),
@@ -2320,12 +2385,12 @@ fn render_widgets(
                             ))
                             .child(template_btn(
                                 "tpl-git-status",
-                                "✦ + Git Status Panel",
+                                "+ Git Status",
                                 WidgetConfig {
                                     id: "git_status".into(),
                                     kind: WidgetKind::Command,
                                     label: "Git Status".into(),
-                                    icon: Some("✦".into()),
+                                    icon: None,
                                     command: Some("git status -sb 2>/dev/null || echo 'Not a git repo'".into()),
                                     interval_secs: 5,
                                     location: WidgetLocation::Sidebar,
@@ -2337,12 +2402,12 @@ fn render_widgets(
                             ))
                             .child(template_btn(
                                 "tpl-ports",
-                                "🌐 + Listening Ports",
+                                "+ Listening Ports",
                                 WidgetConfig {
                                     id: "ports".into(),
                                     kind: WidgetKind::Command,
                                     label: "Ports".into(),
-                                    icon: Some("🌐".into()),
+                                    icon: None,
                                     command: Some(
                                         "lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null | awk 'NR>1{print $1, $9}' | sort -u | head -n 8".into(),
                                     ),
@@ -2356,12 +2421,12 @@ fn render_widgets(
                             ))
                             .child(template_btn(
                                 "tpl-docker",
-                                "🐳 + Docker Panel",
+                                "+ Docker",
                                 WidgetConfig {
                                     id: "docker".into(),
                                     kind: WidgetKind::Command,
                                     label: "Docker".into(),
-                                    icon: Some("🐳".into()),
+                                    icon: None,
                                     command: Some(
                                         "docker ps --format '{{.Names}} · {{.Status}}' 2>/dev/null | head -n 6".into(),
                                     ),
@@ -2375,12 +2440,12 @@ fn render_widgets(
                             ))
                             .child(template_btn(
                                 "tpl-local-ip",
-                                "⚡ + Local IP",
+                                "+ Local IP",
                                 WidgetConfig {
                                     id: "local_ip".into(),
                                     kind: WidgetKind::Command,
                                     label: "IP".into(),
-                                    icon: Some("⚡".into()),
+                                    icon: None,
                                     command: Some("ipconfig getifaddr en0 || ipconfig getifaddr en1".into()),
                                     interval_secs: 60,
                                     location: WidgetLocation::Statusbar,
@@ -2473,7 +2538,12 @@ fn render_shortcuts(
 ) -> AnyElement {
     let border = fg.opacity(0.14);
     let muted = fg.opacity(0.58);
-    let warn_col = delphin_term::hex(0xfab387);
+    let is_light = fg.l < 0.5;
+    let warn_col = if is_light {
+        delphin_term::hex(0xdf8e1d)
+    } else {
+        delphin_term::hex(0xfab387)
+    };
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     for spec in ACTION_SPECS {
@@ -2496,10 +2566,14 @@ fn render_shortcuts(
             let disp = format_display_shortcut(&keys);
             let pill_label = if is_recording {
                 "Press new shortcut… (Esc)".to_string()
-            } else if disp.is_empty() || disp == keys {
-                keys.clone()
+            } else if disp.is_empty() {
+                if keys.is_empty() {
+                    "Unbound".to_string()
+                } else {
+                    keys.clone()
+                }
             } else {
-                format!("{disp}  ({keys})")
+                disp
             };
 
             let key_pill = div()
@@ -2600,7 +2674,14 @@ fn render_shortcuts(
                     .border_1()
                     .border_color(border)
                     .text_color(muted)
-                    .child(cfg.quick_terminal.hotkey.clone()),
+                    .child({
+                        let disp = format_display_shortcut(&cfg.quick_terminal.hotkey);
+                        if disp.is_empty() {
+                            cfg.quick_terminal.hotkey.clone()
+                        } else {
+                            disp
+                        }
+                    }),
             )
             .into_any_element(),
     );

@@ -23,16 +23,20 @@ pub struct AgentInstallStatus {
 }
 
 pub fn resolve_notify_bin() -> String {
+    let raw = resolve_notify_bin_unquoted();
+    if raw.contains(' ') {
+        return format!("\"{raw}\"");
+    }
+    raw
+}
+
+fn resolve_notify_bin_unquoted() -> String {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join(DELPHIN_MARKER);
         if sibling.is_file() {
-            let s = sibling.to_string_lossy();
-            if s.contains(' ') {
-                return format!("\"{s}\"");
-            }
-            return s.into_owned();
+            return sibling.to_string_lossy().into_owned();
         }
     }
     DELPHIN_MARKER.to_string()
@@ -166,8 +170,18 @@ pub fn all_known_targets(home: &Path) -> Vec<HookTarget> {
 /// Remove Delphin-tagged hook entries from all agent config files.
 pub fn remove_all(home: &Path) -> Result<Vec<PathBuf>> {
     let mut edited = Vec::new();
-    for target in detect_installed_targets(home) {
-        if target.config_path.exists() {
+    for target in all_known_targets(home) {
+        let has_legacy_opencode = target.agent == AgentKind::Opencode
+            && target
+                .config_path
+                .parent()
+                .and_then(|p| p.parent())
+                .is_some_and(|opencode_dir| opencode_dir.join("plugin").join("delphin.ts").exists());
+        let has_marker = target.config_path.exists()
+            && (target.agent == AgentKind::Opencode
+                || std::fs::read_to_string(&target.config_path)
+                    .is_ok_and(|raw| raw.contains(DELPHIN_MARKER)));
+        if has_marker || has_legacy_opencode {
             remove_target(&target)?;
             edited.push(target.config_path);
         }
@@ -226,10 +240,10 @@ fn backup_once(path: &Path) -> Result<()> {
 
 fn read_json_or_empty(path: &Path) -> Result<Value> {
     match std::fs::read_to_string(path) {
-        Ok(raw) if !raw.trim().is_empty() => {
-            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
-        }
-        _ => Ok(Value::Object(Map::new())),
+        Ok(raw) if raw.trim().is_empty() => Ok(Value::Object(Map::new())),
+        Ok(raw) => serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
 }
 
@@ -241,41 +255,55 @@ fn write_json(path: &Path, val: &Value) -> Result<()> {
     Ok(())
 }
 
-fn install_claude(path: &Path) -> Result<()> {
+fn install_nested_json_hooks(
+    path: &Path,
+    agent_arg: &str,
+    label: &str,
+    events: &[(&str, &str)],
+) -> Result<()> {
     let mut root = read_json_or_empty(path)?;
     let hooks = root
         .as_object_mut()
-        .context("Claude settings.json must be an object")?
+        .with_context(|| format!("{label} must be an object"))?
         .entry("hooks")
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .context("hooks must be an object")?;
     let bin = resolve_notify_bin();
 
-    for (event_name, arg) in [
-        ("SessionStart", "session_start"),
-        ("UserPromptSubmit", "working"),
-        ("PreToolUse", "working"),
-        ("PostToolUse", "working"),
-        ("Notification", "needs_input"),
-        ("PermissionRequest", "needs_input"),
-        ("Stop", "done"),
-        ("SessionEnd", "session_end"),
-    ] {
-        let cmd = format!("{bin} claude {arg}");
-        let marker_cmd = format!("claude {arg}");
+    for &(event_name, arg) in events {
+        let cmd = format!("{bin} {agent_arg} {arg}");
+        let marker_cmd = format!("{agent_arg} {arg}");
         let arr = hooks
             .entry(event_name)
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .context("hook event list must be an array")?;
-        let already = arr
-            .iter()
-            .any(|entry| {
+
+        let mut found = false;
+        for entry in arr.iter_mut() {
+            if let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
+                for hook in inner.iter_mut() {
+                    if let Some(existing_cmd) = hook.get("command").and_then(Value::as_str)
+                        && existing_cmd.contains(DELPHIN_MARKER)
+                        && existing_cmd.contains(&marker_cmd)
+                    {
+                        found = true;
+                        if existing_cmd != cmd
+                            && let Some(obj) = hook.as_object_mut()
+                        {
+                            obj.insert("command".into(), Value::String(cmd.clone()));
+                        }
+                    }
+                }
+            } else {
                 let s = entry.to_string();
-                s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
-            });
-        if !already {
+                if s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd) {
+                    found = true;
+                }
+            }
+        }
+        if !found {
             arr.push(json!({
                 "matcher": "",
                 "hooks": [{ "type": "command", "command": cmd }]
@@ -283,6 +311,24 @@ fn install_claude(path: &Path) -> Result<()> {
         }
     }
     write_json(path, &root)
+}
+
+fn install_claude(path: &Path) -> Result<()> {
+    install_nested_json_hooks(
+        path,
+        "claude",
+        "Claude settings.json",
+        &[
+            ("SessionStart", "session_start"),
+            ("UserPromptSubmit", "working"),
+            ("PreToolUse", "working"),
+            ("PostToolUse", "working"),
+            ("Notification", "needs_input"),
+            ("PermissionRequest", "needs_input"),
+            ("Stop", "done"),
+            ("SessionEnd", "session_end"),
+        ],
+    )
 }
 
 fn install_agy(path: &Path) -> Result<()> {
@@ -309,11 +355,21 @@ fn install_agy(path: &Path) -> Result<()> {
             .or_insert_with(|| json!([]))
             .as_array_mut()
             .context("hook event list must be an array")?;
-        let already = arr.iter().any(|entry| {
-            let s = entry.to_string();
-            s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
-        });
-        if !already {
+        let mut found = false;
+        for entry in arr.iter_mut() {
+            if let Some(existing_cmd) = entry.get("command").and_then(Value::as_str)
+                && existing_cmd.contains(DELPHIN_MARKER)
+                && existing_cmd.contains(&marker_cmd)
+            {
+                found = true;
+                if existing_cmd != cmd
+                    && let Some(obj) = entry.as_object_mut()
+                {
+                    obj.insert("command".into(), Value::String(cmd.clone()));
+                }
+            }
+        }
+        if !found {
             arr.push(json!({
                 "type": "command",
                 "command": cmd
@@ -324,61 +380,56 @@ fn install_agy(path: &Path) -> Result<()> {
 }
 
 fn install_gemini(path: &Path) -> Result<()> {
-    let mut root = read_json_or_empty(path)?;
-    let hooks = root
-        .as_object_mut()
-        .context("Gemini settings.json must be an object")?
-        .entry("hooks")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .context("hooks must be an object")?;
-    let bin = resolve_notify_bin();
-
-    for (event_name, arg) in [
-        ("BeforeAgent", "working"),
-        ("PreToolUse", "working"),
-        ("PostToolUse", "working"),
-        ("Notification", "needs_input"),
-        ("AfterAgent", "done"),
-    ] {
-        let cmd = format!("{bin} gemini {arg}");
-        let marker_cmd = format!("gemini {arg}");
-        let arr = hooks
-            .entry(event_name)
-            .or_insert_with(|| json!([]))
-            .as_array_mut()
-            .context("hook event list must be an array")?;
-        let already = arr.iter().any(|entry| {
-            let s = entry.to_string();
-            s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
-        });
-        if !already {
-            arr.push(json!({
-                "matcher": "",
-                "hooks": [{ "type": "command", "command": cmd }]
-            }));
-        }
-    }
-    write_json(path, &root)
+    install_nested_json_hooks(
+        path,
+        "gemini",
+        "Gemini settings.json",
+        &[
+            ("BeforeAgent", "working"),
+            ("PreToolUse", "working"),
+            ("PostToolUse", "working"),
+            ("Notification", "needs_input"),
+            ("AfterAgent", "done"),
+        ],
+    )
 }
 
 fn remove_json_hooks(path: &Path) -> Result<()> {
     let mut root = read_json_or_empty(path)?;
+    let mut modified = false;
     if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
         for (_k, v) in hooks.iter_mut() {
             if let Some(arr) = v.as_array_mut() {
+                let before = arr.len();
                 arr.retain(|entry| !entry.to_string().contains(DELPHIN_MARKER));
+                if arr.len() != before {
+                    modified = true;
+                }
             }
         }
     }
-    write_json(path, &root)
+    if modified {
+        write_json(path, &root)?;
+    }
+    Ok(())
+}
+
+fn read_toml_or_empty(path: &Path) -> Result<toml_edit::DocumentMut> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) if raw.trim().is_empty() => Ok(toml_edit::DocumentMut::new()),
+        Ok(raw) => raw
+            .parse()
+            .with_context(|| format!("parsing {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml_edit::DocumentMut::new()),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 fn install_codex(path: &Path) -> Result<()> {
-    let raw = std::fs::read_to_string(path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = raw.parse().unwrap_or_default();
+    let mut doc = read_toml_or_empty(path)?;
+    let bin = resolve_notify_bin_unquoted();
     let mut arr = toml_edit::Array::new();
-    arr.push(DELPHIN_MARKER);
+    arr.push(bin);
     arr.push("codex");
     doc["notify"] = toml_edit::value(arr);
     if let Some(parent) = path.parent() {
@@ -389,14 +440,13 @@ fn install_codex(path: &Path) -> Result<()> {
 }
 
 fn remove_codex(path: &Path) -> Result<()> {
-    let raw = std::fs::read_to_string(path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = raw.parse().unwrap_or_default();
+    let mut doc = read_toml_or_empty(path)?;
     if let Some(item) = doc.get("notify")
         && item.to_string().contains(DELPHIN_MARKER)
     {
         doc.remove("notify");
+        std::fs::write(path, doc.to_string())?;
     }
-    std::fs::write(path, doc.to_string())?;
     Ok(())
 }
 
