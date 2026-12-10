@@ -33,9 +33,12 @@
             <string>Folder</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.folder</string>
+                <string>public.directory</string>
             </array>
         </dict>
     </array>
@@ -45,21 +48,47 @@
             <key>NSMenuItem</key>
             <dict>
                 <key>default</key>
-                <string>New delphin Tab Here</string>
+                <string>Open in Delphin</string>
             </dict>
             <key>NSMessage</key>
-            <string>newTabHere</string>
+            <string>openInDelphin</string>
             <key>NSPortName</key>
             <string>Delphin</string>
             <key>NSSendTypes</key>
             <array>
                 <string>public.file-url</string>
+                <string>NSFilenamesPboardType</string>
+            </array>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>public.folder</string>
+                <string>public.item</string>
             </array>
             <key>NSRequiredContext</key>
+            <dict/>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key>
             <dict>
-                <key>NSTextContent</key>
-                <string>FilePath</string>
+                <key>default</key>
+                <string>New Delphin Window Here</string>
             </dict>
+            <key>NSMessage</key>
+            <string>newWindowHere</string>
+            <key>NSPortName</key>
+            <string>Delphin</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>public.file-url</string>
+                <string>NSFilenamesPboardType</string>
+            </array>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>public.folder</string>
+                <string>public.item</string>
+            </array>
+            <key>NSRequiredContext</key>
+            <dict/>
         </dict>
     </array>
 </dict>

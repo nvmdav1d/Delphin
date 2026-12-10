@@ -13,8 +13,8 @@ use std::time::Duration;
 use delphin_config::{default_config_path, load_config};
 use delphin_ipc::{IpcMessage, IpcServer, default_socket_path};
 use delphin_macos::{
-    init_notifications, register_finder_service, register_global_hotkey, set_dock_badge,
-    trim_memory,
+    FinderServiceRequest, init_notifications, normalize_finder_dir, register_finder_service,
+    register_global_hotkey, set_dock_badge, trim_memory,
 };
 use gpui::App;
 
@@ -39,8 +39,11 @@ fn main() {
     let app = gpui_platform::application();
     app.on_open_urls(move |urls| {
         for url in urls {
-            let path = url.strip_prefix("file://").unwrap_or(&url);
-            let _ = open_dir_tx.try_send(path.to_string());
+            let raw = url.strip_prefix("file://").unwrap_or(&url);
+            let decoded = percent_decode_path(raw);
+            if let Some(dir) = normalize_finder_dir(&decoded) {
+                let _ = open_dir_tx.try_send(dir.to_string_lossy().into_owned());
+            }
         }
     });
     app.on_reopen(|cx| {
@@ -114,22 +117,31 @@ fn main() {
             .detach();
         }
 
-        // App-level Finder service listener ("New delphin Tab Here").
+        // App-level Finder service listener ("Open in Delphin" / "New Delphin Window Here").
         if let Some(rx) = service_rx {
             cx.spawn(async move |cx| {
-                while let Ok(dir) = rx.recv().await {
+                while let Ok(req) = rx.recv().await {
                     cx.update(|cx| {
-                        open_tab_in_active_window(Some(PathBuf::from(dir)), cx);
+                        cx.activate(true);
+                        match req {
+                            FinderServiceRequest::OpenTab(dir) => {
+                                open_tab_in_active_window(Some(dir), cx);
+                            }
+                            FinderServiceRequest::NewWindow(dir) => {
+                                open_workspace_window(None, Some(dir), None, false, cx);
+                            }
+                        }
                     });
                 }
             })
             .detach();
         }
 
-        // App-level Dock folder drop listener.
+        // App-level Dock folder drop / "Open With -> Delphin" listener.
         cx.spawn(async move |cx| {
             while let Ok(dir) = open_dir_rx.recv().await {
                 cx.update(|cx| {
+                    cx.activate(true);
                     open_tab_in_active_window(Some(PathBuf::from(dir)), cx);
                 });
             }
@@ -177,4 +189,24 @@ fn main() {
 
         open_workspace_window(None, None, None, true, cx);
     });
+}
+
+fn percent_decode_path(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
