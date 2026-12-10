@@ -6322,7 +6322,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|ws, _: &Tab6, w, cx| ws.select_tab(5, w, cx)))
             .on_action(cx.listener(|ws, _: &Tab7, w, cx| ws.select_tab(6, w, cx)))
             .on_action(cx.listener(|ws, _: &Tab8, w, cx| ws.select_tab(7, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab9, w, cx| ws.select_tab(8, w, cx)))
+            .on_action(cx.listener(|ws, _: &Tab9, w, cx| {
+                if !ws.tabs.is_empty() {
+                    let target = 8.min(ws.tabs.len() - 1);
+                    ws.select_tab(target, w, cx);
+                }
+            }))
             .on_action(cx.listener(|ws, _: &SplitVertical, w, cx| {
                 ws.split_active(SplitAxis::Vertical, None, w, cx);
             }))

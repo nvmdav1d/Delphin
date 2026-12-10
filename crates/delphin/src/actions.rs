@@ -369,6 +369,8 @@ pub fn register_keybindings(custom: &[KeybindConfig], cx: &mut App) {
         KeyBinding::new("cmd-p", TogglePalette, KEY_CTX),
         KeyBinding::new("ctrl-tab", NextTab, KEY_CTX),
         KeyBinding::new("ctrl-shift-tab", PrevTab, KEY_CTX),
+        KeyBinding::new("alt-tab", NextTab, KEY_CTX),
+        KeyBinding::new("alt-shift-tab", PrevTab, KEY_CTX),
     ];
 
     for spec in ACTION_SPECS {
