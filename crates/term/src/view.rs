@@ -94,6 +94,7 @@ struct TerminalLayoutState {
     has_animated_image: Cell<bool>,
     next_frame_ms: Cell<u64>,
     anim_wake_tx: smol::channel::Sender<()>,
+    row_cache: RefCell<Vec<Option<(u64, ShapedLine)>>>,
 }
 
 /// Interactive GPUI view wrapping a `Terminal` entity.
@@ -133,6 +134,7 @@ impl TerminalView {
             has_animated_image: Cell::new(false),
             next_frame_ms: Cell::new(50),
             anim_wake_tx,
+            row_cache: RefCell::new(Vec::new()),
         });
 
         // Animated GIF ticker: sleeps on channel with 0% CPU when no GIF is visible.
@@ -951,12 +953,19 @@ impl Element for TerminalElement {
             }
         }
 
+        let mut row_cache = self.layout_state.row_cache.borrow_mut();
+        if row_cache.len() != screen_lines {
+            row_cache.resize(screen_lines, None);
+        }
+        let font_size_bits = f32::from(font_size).to_bits();
+
         for (row, (text, runs)) in row_texts.iter().zip(row_runs.iter_mut()).enumerate() {
             let trimmed_len = text.trim_end_matches(' ').len();
             let has_decoration = runs
                 .iter()
                 .any(|r| r.underline.is_some() || r.strikethrough.is_some());
             if trimmed_len == 0 && !has_decoration {
+                row_cache[row] = None;
                 continue;
             }
             // Trim invisible trailing spaces from shaping when no underline/strikethrough is present,
@@ -981,10 +990,20 @@ impl Element for TerminalElement {
                 text.as_str()
             };
             if slice.is_empty() || runs.is_empty() {
+                row_cache[row] = None;
                 continue;
             }
-            let s: SharedString = SharedString::new(slice);
-            let line = text_system.shape_line(s, font_size, runs, None);
+            let row_hash = hash_shaped_row(font_size_bits, &self.style.font_family, slice, runs);
+            let line = if let Some((cached_h, ref cached_line)) = row_cache[row]
+                && cached_h == row_hash
+            {
+                cached_line.clone()
+            } else {
+                let s: SharedString = SharedString::new(slice);
+                let shaped = text_system.shape_line(s, font_size, runs, None);
+                row_cache[row] = Some((row_hash, shaped.clone()));
+                shaped
+            };
             shaped_rows.push(ShapedRow { row, line });
         }
         (display_offset, history_size, screen_lines, cursor)
@@ -1231,4 +1250,29 @@ fn shell_escape_path(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
     let escaped = raw.replace('\'', "'\\''");
     format!("'{escaped}'")
+}
+
+/// Fast non-cryptographic hash of a terminal row's text and style runs for `ShapedLine` caching.
+fn hash_shaped_row(font_size_bits: u32, family: &str, text: &str, runs: &[TextRun]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    font_size_bits.hash(&mut h);
+    family.hash(&mut h);
+    text.hash(&mut h);
+    runs.len().hash(&mut h);
+    for r in runs {
+        r.len.hash(&mut h);
+        r.color.h.to_bits().hash(&mut h);
+        r.color.s.to_bits().hash(&mut h);
+        r.color.l.to_bits().hash(&mut h);
+        r.color.a.to_bits().hash(&mut h);
+        r.font.weight.0.to_bits().hash(&mut h);
+        (r.font.style as u8).hash(&mut h);
+        r.underline.is_some().hash(&mut h);
+        if let Some(u) = r.underline {
+            u.wavy.hash(&mut h);
+        }
+        r.strikethrough.is_some().hash(&mut h);
+    }
+    h.finish()
 }

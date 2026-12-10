@@ -673,9 +673,23 @@ impl Workspace {
         event: &TerminalNotification,
         cx: &mut Context<Self>,
     ) {
+        let mut should_notify = false;
         match event {
             TerminalNotification::OutputActivity => {
+                let prev_state = cx
+                    .global::<AppState>()
+                    .agents
+                    .get(pane_id)
+                    .map(|s| s.state);
                 cx.global_mut::<AppState>().agents.on_output(pane_id);
+                let next_state = cx
+                    .global::<AppState>()
+                    .agents
+                    .get(pane_id)
+                    .map(|s| s.state);
+                if next_state != prev_state {
+                    should_notify = true;
+                }
                 self.check_output_triggers(pane_id, cx);
             }
             TerminalNotification::ClipboardUsed(text) => {
@@ -691,6 +705,7 @@ impl Workspace {
                     .on_attention(pane_id, None);
                 if let Some(alert) = alert {
                     notify_agent_alert(&alert, cx);
+                    should_notify = true;
                 }
             }
             TerminalNotification::OscNotification { title, body } => {
@@ -700,6 +715,7 @@ impl Workspace {
                     .on_attention(pane_id, Some(body.clone()));
                 if let Some(alert) = alert {
                     notify_agent_alert(&alert, cx);
+                    should_notify = true;
                 } else {
                     send_notification(pane_id, title.as_deref().unwrap_or("Delphin"), body);
                 }
@@ -731,9 +747,23 @@ impl Workspace {
                 let app = cx.global_mut::<AppState>();
                 app.agents.remove_pane(pane_id);
                 set_dock_badge(app.agents.waiting_count());
+                should_notify = true;
             }
             TerminalNotification::UserInput(bytes) => {
+                let prev_state = cx
+                    .global::<AppState>()
+                    .agents
+                    .get(pane_id)
+                    .map(|s| s.state);
                 cx.global_mut::<AppState>().agents.on_user_input(pane_id);
+                let next_state = cx
+                    .global::<AppState>()
+                    .agents
+                    .get(pane_id)
+                    .map(|s| s.state);
+                if next_state != prev_state {
+                    should_notify = true;
+                }
                 if self.broadcast_input
                     && let Some(tab) = self.tabs.get(self.active_tab)
                 {
@@ -745,9 +775,13 @@ impl Workspace {
                     }
                 }
             }
-            TerminalNotification::TitleChanged(_) | TerminalNotification::CwdChanged(_) => {}
+            TerminalNotification::TitleChanged(_) | TerminalNotification::CwdChanged(_) => {
+                should_notify = true;
+            }
         }
-        cx.notify();
+        if should_notify {
+            cx.notify();
+        }
     }
 
     pub fn sync_dark_mode(&mut self, now_dark: bool, cx: &mut Context<Self>) {

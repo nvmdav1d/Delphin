@@ -60,6 +60,8 @@ pub struct Terminal {
     pub cwd: Option<String>,
     pub exited: bool,
     pub last_output_at: Instant,
+    last_wakeup_notify: Instant,
+    wakeup_pending: bool,
     pub last_exit_code: Option<i32>,
     command_started_at: Option<Instant>,
     cmd_exec_pos: Option<(usize, i32)>,
@@ -110,6 +112,8 @@ impl Terminal {
                 .map(|p| p.to_string_lossy().into_owned()),
             exited: false,
             last_output_at: Instant::now(),
+            last_wakeup_notify: Instant::now() - Duration::from_secs(1),
+            wakeup_pending: false,
             last_exit_code: None,
             command_started_at: None,
             cmd_exec_pos: None,
@@ -138,18 +142,40 @@ impl Terminal {
                 if self.last_replay_capture.elapsed() >= Duration::from_secs(1) {
                     self.capture_replay_frame();
                 }
-                cx.emit(TerminalNotification::OutputActivity);
-                cx.notify();
+                if self.last_wakeup_notify.elapsed() >= Duration::from_millis(12) {
+                    self.last_wakeup_notify = Instant::now();
+                    self.wakeup_pending = false;
+                    cx.emit(TerminalNotification::OutputActivity);
+                    cx.notify();
+                } else if !self.wakeup_pending {
+                    self.wakeup_pending = true;
+                    cx.spawn(async move |this, cx| {
+                        smol::Timer::after(Duration::from_millis(12)).await;
+                        let _ = this.update(cx, |term, cx| {
+                            if term.wakeup_pending {
+                                term.wakeup_pending = false;
+                                term.last_wakeup_notify = Instant::now();
+                                cx.emit(TerminalNotification::OutputActivity);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             TermEvent::Title(title) => {
-                self.title = title.clone();
-                cx.emit(TerminalNotification::TitleChanged(title));
-                cx.notify();
+                if self.title != title {
+                    self.title = title.clone();
+                    cx.emit(TerminalNotification::TitleChanged(title));
+                    cx.notify();
+                }
             }
             TermEvent::ResetTitle => {
-                self.title = "fish".to_string();
-                cx.emit(TerminalNotification::TitleChanged(self.title.clone()));
-                cx.notify();
+                if self.title != "fish" {
+                    self.title = "fish".to_string();
+                    cx.emit(TerminalNotification::TitleChanged(self.title.clone()));
+                    cx.notify();
+                }
             }
             TermEvent::Bell => {
                 cx.emit(TerminalNotification::Bell);
@@ -164,9 +190,11 @@ impl Terminal {
             }
             TermEvent::Osc(osc) => match osc {
                 OscEvent::Cwd(cwd) => {
-                    self.cwd = Some(cwd.clone());
-                    cx.emit(TerminalNotification::CwdChanged(cwd));
-                    cx.notify();
+                    if self.cwd.as_deref() != Some(cwd.as_str()) {
+                        self.cwd = Some(cwd.clone());
+                        cx.emit(TerminalNotification::CwdChanged(cwd));
+                        cx.notify();
+                    }
                 }
                 OscEvent::CommandExecuted => {
                     self.command_started_at = Some(Instant::now());

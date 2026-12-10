@@ -51,7 +51,6 @@ pub fn refresh_agy_quota_async(cx: &mut App) {
         return;
     }
     cx.global_mut::<AppState>().agy_quota_loading = true;
-    notify_all_workspaces(cx);
 
     let bg = cx.background_executor().spawn(async { fetch_agy_quota() });
     cx.spawn(async move |cx| {
@@ -59,17 +58,28 @@ pub fn refresh_agy_quota_async(cx: &mut App) {
         cx.update(|cx| {
             let app = cx.global_mut::<AppState>();
             app.agy_quota_loading = false;
+            let mut changed = false;
             match res {
                 Ok(snap) => {
+                    let same = app
+                        .agy_quota
+                        .as_ref()
+                        .is_some_and(|prev| prev.groups == snap.groups && prev.error.is_none());
                     app.agy_quota = Some(snap);
+                    changed = !same;
                 }
                 Err(err) => {
-                    if let Some(prev) = app.agy_quota.as_mut() {
+                    if let Some(prev) = app.agy_quota.as_mut()
+                        && prev.error.as_deref() != Some(err.as_str())
+                    {
                         prev.error = Some(err);
+                        changed = true;
                     }
                 }
             }
-            notify_all_workspaces(cx);
+            if changed {
+                notify_all_workspaces(cx);
+            }
         });
     })
     .detach();
