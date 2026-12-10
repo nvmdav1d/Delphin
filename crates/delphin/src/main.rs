@@ -36,14 +36,12 @@ fn main() {
     let hotkey_spec = initial_cfg.quick_terminal.hotkey.clone();
     let initial_keybinds = initial_cfg.keybind.clone();
 
-    let (open_dir_tx, open_dir_rx) = smol::channel::unbounded::<String>();
+    let (open_dir_tx, open_dir_rx) = smol::channel::unbounded::<FinderServiceRequest>();
     let app = gpui_platform::application();
     app.on_open_urls(move |urls| {
         for url in urls {
-            let raw = url.strip_prefix("file://").unwrap_or(&url);
-            let decoded = percent_decode_path(raw);
-            if let Some(dir) = normalize_finder_dir(&decoded) {
-                let _ = open_dir_tx.try_send(dir.to_string_lossy().into_owned());
+            if let Some(req) = parse_open_url(&url) {
+                let _ = open_dir_tx.try_send(req);
             }
         }
     });
@@ -138,15 +136,29 @@ fn main() {
             .detach();
         }
 
-        // Consume any folder passed at cold launch (e.g. Finder Open With / Quick Action) before the listener loop.
-        let initial_cwd = open_dir_rx.try_recv().ok().map(PathBuf::from);
+        // Consume any folder passed at cold launch (e.g. Finder Open With / Quick Action / FinderSync).
+        let mut initial_cwd: Option<PathBuf> = None;
+        if let Ok(req) = open_dir_rx.try_recv() {
+            match req {
+                FinderServiceRequest::OpenTab(dir) | FinderServiceRequest::NewWindow(dir) => {
+                    initial_cwd = Some(dir);
+                }
+            }
+        }
 
-        // App-level Dock folder drop / "Open With -> Delphin" listener.
+        // App-level Dock folder drop / "Open With -> Delphin" / FinderSync URL listener.
         cx.spawn(async move |cx| {
-            while let Ok(dir) = open_dir_rx.recv().await {
+            while let Ok(req) = open_dir_rx.recv().await {
                 cx.update(|cx| {
                     cx.activate(true);
-                    open_tab_in_active_window(Some(PathBuf::from(dir)), cx);
+                    match req {
+                        FinderServiceRequest::OpenTab(dir) => {
+                            open_tab_in_active_window(Some(dir), cx);
+                        }
+                        FinderServiceRequest::NewWindow(dir) => {
+                            open_workspace_window(None, Some(dir), None, false, cx);
+                        }
+                    }
                 });
             }
         })
@@ -193,6 +205,29 @@ fn main() {
 
         open_workspace_window(None, initial_cwd, None, true, cx);
     });
+}
+
+fn parse_open_url(url: &str) -> Option<FinderServiceRequest> {
+    if let Some(rest) = url.strip_prefix("delphin://") {
+        let (host, query) = rest.split_once('?').unwrap_or((rest, ""));
+        for pair in query.split('&') {
+            if let Some(val) = pair.strip_prefix("dir=") {
+                let decoded = percent_decode_path(&val.replace('+', " "));
+                if let Some(dir) = normalize_finder_dir(&decoded) {
+                    return Some(if host.eq_ignore_ascii_case("new-window") {
+                        FinderServiceRequest::NewWindow(dir)
+                    } else {
+                        FinderServiceRequest::OpenTab(dir)
+                    });
+                }
+            }
+        }
+        return None;
+    }
+
+    let raw = url.strip_prefix("file://").unwrap_or(url);
+    let decoded = percent_decode_path(raw);
+    normalize_finder_dir(&decoded).map(FinderServiceRequest::OpenTab)
 }
 
 fn percent_decode_path(input: &str) -> String {

@@ -253,7 +253,19 @@ pub fn register_finder_services_now() -> bool {
     let bundle_path = NSBundle::mainBundle().bundlePath().to_string();
     if bundle_path.ends_with(".app") {
         let _ = Command::new(lsreg).args(["-f", &bundle_path]).output();
+        let appex = PathBuf::from(&bundle_path)
+            .join("Contents")
+            .join("PlugIns")
+            .join("DelphinFinder.appex");
+        if appex.exists() {
+            let _ = Command::new("/usr/bin/pluginkit")
+                .args(["-a", &appex.to_string_lossy()])
+                .output();
+        }
     }
+    let _ = Command::new("/usr/bin/pluginkit")
+        .args(["-e", "use", "-i", "dev.delphin.app.FinderSync"])
+        .output();
 
     if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
         let wf_contents = home
