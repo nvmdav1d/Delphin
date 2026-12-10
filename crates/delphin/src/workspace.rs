@@ -34,9 +34,9 @@ use gpui::{
 
 use crate::actions::*;
 use crate::app_state::{
-    AppState, focus_pane_across_windows, merge_all_windows_into, notify_agent_alert,
-    notify_all_workspaces, open_workspace_window, refresh_agy_quota_async,
-    send_to_pane_across_windows,
+    AppState, find_tab_drop_target, focus_pane_across_windows, merge_all_windows_into,
+    notify_agent_alert, notify_all_workspaces, open_workspace_window, prune_windows,
+    refresh_agy_quota_async, send_to_pane_across_windows, set_tab_drop_highlight,
 };
 use crate::palette::{
     AGENT_ITEMS, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, WidgetDraft,
@@ -164,6 +164,7 @@ struct TabDrag {
     current_pos: Point<Pixels>,
     active: bool,
     detached_preview: bool,
+    drop_target_window: Option<gpui::WindowId>,
 }
 
 struct SearchState {
@@ -293,6 +294,8 @@ pub struct Workspace {
     widgets: WidgetManager,
     split_drag: Option<SplitDrag>,
     tab_drag: Option<TabDrag>,
+    pub(crate) window_bounds: Bounds<Pixels>,
+    pub(crate) tab_drop_highlight: bool,
     last_viewport_size: Option<(f32, f32)>,
     resize_hud: Option<String>,
     resize_hud_gen: u64,
@@ -431,6 +434,8 @@ impl Workspace {
             widgets,
             split_drag: None,
             tab_drag: None,
+            window_bounds: window.bounds(),
+            tab_drop_highlight: false,
             last_viewport_size: None,
             resize_hud: None,
             resize_hud_gen: 0,
@@ -1874,6 +1879,7 @@ impl Workspace {
             current_pos: pos,
             active: false,
             detached_preview: false,
+            drop_target_window: None,
         });
     }
 
@@ -1918,7 +1924,11 @@ impl Workspace {
     ) {
         if ev.pressed_button != Some(MouseButton::Left) {
             self.split_drag = None;
-            self.tab_drag = None;
+            if let Some(prev) = self.tab_drag.take()
+                && prev.drop_target_window.is_some()
+            {
+                cx.defer(|cx| set_tab_drop_highlight(None, cx));
+            }
             return;
         }
 
@@ -1950,6 +1960,11 @@ impl Workspace {
 
         let mut swap_info: Option<(usize, usize)> = None;
         let mut need_notify = false;
+        let mut highlight_update: Option<Option<gpui::WindowId>> = None;
+        let wb = window.bounds();
+        let source_wid = window.window_handle().window_id();
+        let screen_pos = point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y);
+
         if let Some(ref mut tdrag) = self.tab_drag {
             tdrag.current_pos = ev.position;
             let dx = f32::from(ev.position.x - tdrag.start_pos.x);
@@ -1964,7 +1979,17 @@ impl Workspace {
                     || ev.position.y < px(-18.0)
                     || ev.position.x < px(-20.0)
                     || ev.position.x > vp.width + px(20.0);
-                let next_detach = outside_bar && self.tabs.len() > 1;
+                let next_target = if outside_bar {
+                    find_tab_drop_target(source_wid, screen_pos, cx).map(|h| h.window_id())
+                } else {
+                    None
+                };
+                if next_target != tdrag.drop_target_window {
+                    tdrag.drop_target_window = next_target;
+                    highlight_update = Some(next_target);
+                    need_notify = true;
+                }
+                let next_detach = outside_bar && next_target.is_none() && self.tabs.len() > 1;
                 if next_detach != tdrag.detached_preview {
                     tdrag.detached_preview = next_detach;
                     need_notify = true;
@@ -1986,6 +2011,9 @@ impl Workspace {
                 }
             }
         }
+        if let Some(target_wid) = highlight_update {
+            cx.defer(move |cx| set_tab_drop_highlight(target_wid, cx));
+        }
         if let Some((a, b)) = swap_info {
             self.tabs.swap(a, b);
             self.active_tab = b;
@@ -2003,10 +2031,49 @@ impl Workspace {
     ) {
         self.split_drag = None;
         if let Some(drag) = self.tab_drag.take() {
-            if drag.active && drag.detached_preview && self.tabs.len() > 1 {
-                self.detach_tab_at_with_pos(drag.tab_index, Some(ev.position), window, cx);
-            } else if drag.active {
-                cx.notify();
+            if drag.drop_target_window.is_some() {
+                cx.defer(|cx| set_tab_drop_highlight(None, cx));
+            }
+            if drag.active {
+                let wb = window.bounds();
+                let source_wid = window.window_handle().window_id();
+                let screen_pos = point(wb.origin.x + ev.position.x, wb.origin.y + ev.position.y);
+                let outside_bar = ev.position.y > px(76.0)
+                    || ev.position.y < px(-18.0)
+                    || ev.position.x < px(-20.0)
+                    || ev.position.x > window.viewport_size().width + px(20.0);
+                if outside_bar
+                    && let Some(target_handle) = find_tab_drop_target(source_wid, screen_pos, cx)
+                    && drag.tab_index < self.tabs.len()
+                {
+                    let tab = self.tabs.remove(drag.tab_index);
+                    for leaf in tab.root.leaves() {
+                        let pid = leaf.read(cx).terminal.read(cx).pane_id.clone();
+                        self.subscribed_panes.remove(&pid);
+                        self.pane_processes.remove(&pid);
+                    }
+                    if self.tabs.is_empty() {
+                        window.remove_window();
+                    } else {
+                        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                        self.focus_active_pane(window, cx);
+                        cx.notify();
+                    }
+                    cx.defer(move |cx| {
+                        let _ = target_handle.update(cx, |ws, target_win, cx| {
+                            ws.tab_drop_highlight = false;
+                            ws.adopt_tabs(vec![tab], target_win, cx);
+                            target_win.activate_window();
+                        });
+                        prune_windows(cx);
+                    });
+                    return;
+                }
+                if drag.detached_preview && self.tabs.len() > 1 {
+                    self.detach_tab_at_with_pos(drag.tab_index, Some(ev.position), window, cx);
+                } else {
+                    cx.notify();
+                }
             }
         }
     }
@@ -2265,7 +2332,12 @@ impl Workspace {
         }
         let removed = self.tabs.remove(idx);
         for leaf in removed.root.leaves() {
-            let pid = leaf.read(cx).terminal.read(cx).pane_id.clone();
+            let term = leaf.read(cx).terminal.clone();
+            let pid = term.read(cx).pane_id.clone();
+            let imgs = term.update(cx, |t, _| t.take_all_images());
+            for img in imgs {
+                let _ = window.drop_image(img);
+            }
             cx.global_mut::<AppState>().agents.remove_pane(&pid);
             self.pane_processes.remove(&pid);
             self.subscribed_panes.remove(&pid);
@@ -2291,6 +2363,7 @@ impl Workspace {
         let focus = self.tabs[self.active_tab].active_pane.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
+        cx.defer(|_| delphin_macos::trim_memory());
     }
 
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -3243,14 +3316,7 @@ impl Workspace {
             .id("titlebar-drag-spacer")
             .flex_1()
             .min_w(px(28.0))
-            .h_full()
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                if ev.click_count == 2 {
-                    window.zoom_window();
-                } else {
-                    window.start_window_move();
-                }
-            });
+            .h_full();
 
         let sidebar_label = if waiting_count > 0 {
             format!("◎ {waiting_count}")
@@ -3322,6 +3388,7 @@ impl Workspace {
 
         let tabbar_h = self.config.window.tab_bar_height.clamp(28.0, 48.0);
         div()
+            .id("workspace-titlebar")
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -3330,15 +3397,31 @@ impl Workspace {
             .pl(px(78.0))
             .pr_2()
             .gap_1()
-            .bg(bar_bg)
+            .bg(if self.tab_drop_highlight {
+                accent.opacity(0.16)
+            } else {
+                bar_bg
+            })
             .border_b_1()
-            .border_color(fg.opacity(0.08))
+            .border_color(if self.tab_drop_highlight {
+                accent
+            } else {
+                fg.opacity(0.08)
+            })
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_1()
                     .flex_1()
+                    .h_full()
                     .min_w_0()
                     .child(tabs_row)
                     .child(new_tab_btn)
@@ -6132,6 +6215,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window_bounds = window.bounds();
         for img in self.retired_bg_images.drain(..) {
             let _ = window.drop_image(img);
         }
@@ -6270,8 +6354,13 @@ impl Render for Workspace {
         let tab_drag_pill = self
             .tab_drag
             .as_ref()
-            .filter(|d| d.active && d.detached_preview)
+            .filter(|d| d.active && (d.detached_preview || d.drop_target_window.is_some()))
             .map(|d| {
+                let label = if d.drop_target_window.is_some() {
+                    format!("↙ Release to move '{}' into window", d.title)
+                } else {
+                    format!("↗ Release to open '{}' in new window", d.title)
+                };
                 div()
                     .absolute()
                     .top(d.current_pos.y + px(14.0))
@@ -6285,7 +6374,7 @@ impl Render for Workspace {
                     .shadow_lg()
                     .text_xs()
                     .text_color(fg)
-                    .child(format!("↗ Release to open '{}' in new window", d.title))
+                    .child(label)
             });
 
         let toast_right = if self.sidebar_open

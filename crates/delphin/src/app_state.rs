@@ -290,6 +290,49 @@ pub fn focus_pane_across_windows(pane_id: &str, cx: &mut App) -> bool {
     false
 }
 
+pub fn find_tab_drop_target(
+    source_window_id: gpui::WindowId,
+    screen_pos: gpui::Point<Pixels>,
+    cx: &App,
+) -> Option<WindowHandle<Workspace>> {
+    for &h in &cx.global::<AppState>().windows {
+        if h.window_id() == source_window_id {
+            continue;
+        }
+        if let Ok(ws) = h.read(cx) {
+            let b = ws.window_bounds;
+            if b.size.width <= px(0.0) || b.size.height <= px(0.0) {
+                continue;
+            }
+            let tabbar_h = ws.config.window.tab_bar_height.clamp(28.0, 48.0);
+            let in_x = screen_pos.x >= b.origin.x && screen_pos.x <= b.origin.x + b.size.width;
+            let in_y = screen_pos.y >= b.origin.y - px(8.0)
+                && screen_pos.y <= b.origin.y + px(tabbar_h + 24.0);
+            if in_x && in_y {
+                return Some(h);
+            }
+        }
+    }
+    None
+}
+
+pub fn set_tab_drop_highlight(
+    target: Option<gpui::WindowId>,
+    cx: &mut App,
+) {
+    prune_windows(cx);
+    let handles = cx.global::<AppState>().windows.clone();
+    for h in handles {
+        let should_highlight = target == Some(h.window_id());
+        let _ = h.update(cx, |ws, _, cx| {
+            if ws.tab_drop_highlight != should_highlight {
+                ws.tab_drop_highlight = should_highlight;
+                cx.notify();
+            }
+        });
+    }
+}
+
 pub fn merge_all_windows_into(target: WindowHandle<Workspace>, cx: &mut App) {
     prune_windows(cx);
     let others: Vec<WindowHandle<Workspace>> = cx

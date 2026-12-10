@@ -9,11 +9,11 @@ A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](htt
 | Category | **Delphin** | **iTerm2** | **macOS Terminal.app** |
 | --- | --- | --- | --- |
 | **Rendering Engine** | Metal GPU via Rust + GPUI (`alacritty_terminal`) | Metal (optional) / Objective-C AppKit | CoreGraphics (CPU) |
-| **App Bundle Size** | **7.9 MB** (`delphin` 7.4 MB + `delphin-notify` 523 KB) | **194 MB** | **3.5 MB** (built-in) |
+| **App Bundle Size** | **9.9 MB** (`delphin` 7.7 MB + `delphin-notify` 540 KB + `icon.icns` 1.7 MB + Finder ext) | **194 MB** | **3.5 MB** (built-in) |
 | **Idle CPU Usage** | **~0%** (damage-driven wakeups; GIF ticker sleeps when idle) | Low (timer/poll overhead with badges & statusbar) | ~0% |
 | **Text Shaping Optimization** | Batched `ShapedLine` runs + trailing-space trim + reused scratch buffers | Glyph atlas caching | Standard CoreText per line |
 | **Ligatures & Font Zoom** | Native ligatures + live per-window zoom (`⌘=`/`⌘-`/`⌘0`) | Yes | No ligatures |
-| **Multi-Window & Tab Tear-Off** | Drag tabs to reorder or tear off into a new window (live PTYs preserved) | Yes | Yes |
+| **Multi-Window & Tab Tear-Off** | Drag tabs to reorder, tear off into a new window, or drop back into another window's tab bar (live PTYs preserved) | Yes | Yes |
 | **Split Panes** | Nested vertical/horizontal, 1:1 divider drag, double-click reset, keyboard resize (`⌃⌘Arrows`), maximize (`⌘⇧↩`) | Yes | Basic horizontal split only |
 | **Slide-Down Quick Terminal** | Built-in (`⌥D`, Carbon hotkey — no Accessibility permission required) + drag-to-resize | Hotkey Window (setup required) | No |
 | **Inline Images & Animated GIFs** | **Both** iTerm2 `OSC 1337` **and** Kitty Graphics Protocol (`APC G`, chunked + zlib), animated GIFs, Option+Drop embed, `delphin-notify --img` | iTerm2 `OSC 1337` only | No |
@@ -31,21 +31,21 @@ Measured directly on **Apple M3 (macOS 27.2.1)** using `du -sh`, `ps -o rss`, an
 
 | Metric | **Delphin** (1 tab / 7 tabs) | **macOS Terminal.app** (CPU) | **iTerm2** |
 | --- | --- | --- | --- |
-| **App Bundle on Disk** | **7.9 MB** (`24.5×` smaller than iTerm2) | 3.5 MB | 194 MB |
-| **Physical Footprint (`footprint`)** | **116 MB** (1 tab) · **128 MB** (7 tabs) | 123 MB | ~150–300 MB\* |
-| **Resident Memory (RSS)** | **109 MB** (1 tab) · **115 MB** (7 tabs) | ~40 MB | ~120–250 MB\* |
-| **Rust Heap (`Malloc Small`)** | **24 MB** | — | — |
-| **Metal GPU Surfaces (`IOSurface` + graphics)** | **~79 MB** (Retina GPU + Metal atlas) | CPU-rendered | Metal GPU (when enabled) |
+| **App Bundle on Disk** | **9.9 MB** (`~19.6×` smaller than iTerm2) | 3.5 MB | 194 MB |
+| **Physical Footprint (`footprint`)** | **~152 MB** (Metal surfaces + heap) | 123 MB | ~150–300 MB\* |
+| **Resident Memory (RSS)** | **~116 MB** (`ps -o rss`) | ~40 MB | ~120–250 MB\* |
+| **Rust Heap (`Malloc Small`)** | **27 MB** | — | — |
+| **Metal GPU Surfaces (`IOSurface` + graphics)** | **~107 MB** (Retina `IOSurface` + Metal atlas + `IOAccelerator`) | CPU-rendered | Metal GPU (when enabled) |
 
 \* _iTerm2 memory varies with Metal renderer, Python runtime, and scrollback; Electron-based terminals typically use 350–700+ MB._
 
-### Breakdown of Delphin's 116 MB Physical Footprint (`footprint <pid>`)
+### Breakdown of Delphin's ~152 MB Physical Footprint (`footprint <pid>`)
 
-- **24 MB** — Application heap (`Malloc Small`: `alacritty_terminal`, CoreText, GPUI, agent registry, widgets, themes)
-- **~79 MB** — macOS Metal / GPU graphics floor (`45 MB` Metal glyph/image atlas & shaders + `27 MB` triple-buffered Retina `IOSurface` swapchain + `6.6 MB` `IOAccelerator`)
-- **1.5 MB** — Thread stacks (128 KB stacks for IPC & widget threads)
-- **~11 MB** — Loaded libraries, CoreUI, and static data
-- **+2 MB per extra tab**: Going from 1 tab to 7 live `fish` tabs adds only **12 MB** total (`116 MB → 128 MB`), aided by a shared thread-local `PrepaintScratch` buffer, compact single-string Instant Replay frames, bounded transcript caching, and periodic `malloc_zone_pressure_relief` (`MADV_FREE`).
+- **27 MB** — Application heap (`Malloc Small`: `alacritty_terminal`, CoreText, GPUI, agent registry, widgets, themes)
+- **~107 MB** — macOS Metal / GPU graphics floor (`57 MB` Retina `IOSurface` swapchain + `43 MB` Metal glyph/image atlas & shaders + `6.6 MB` `IOAccelerator`)
+- **4.6 MB** — Thread stacks
+- **~13 MB** — Loaded libraries, CoreUI, `CoreAnimation`, and static data
+- **Memory hygiene**: Shared thread-local `PrepaintScratch` buffer (with oversized-line shrinking), compact single-string Instant Replay frames, 48-hour bounded transcript caching, GPU texture eviction on tab close, and periodic/on-close `malloc_zone_pressure_relief` (`MADV_FREE`).
 
 Reproduce on your own Mac:
 
@@ -57,7 +57,7 @@ footprint "$PID" | head -n 16
 
 ## Performance & Architecture Highlights
 
-- **7.9 MB native binary**: Compiled Rust with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
+- **9.9 MB native app bundle**: Compiled Rust (`delphin` 7.7 MB + `delphin-notify` 540 KB) with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
 - **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on coalesced PTY `Wakeup` events or user input, with a per-row `ShapedLine` cache to avoid redraw storms. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
 - **Fast text shaping**: Invisible trailing spaces on terminal rows are trimmed (with `TextRun` bounds adjusted) before CoreText `shape_line`, and `PrepaintScratch` reuses row buffers across frames to avoid per-frame reallocations.
 - **Zero-overhead hot paths**: `HOME`/`USER` lookups, bundled themes (`OnceLock`), `Config`, and normalized keybind strings are cached (no per-frame env syscalls or TOML re-parses), while hardware, `proc_pidpath`, git worktree, and custom shell widget polling all run off the UI thread.

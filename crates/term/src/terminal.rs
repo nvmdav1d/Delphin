@@ -461,6 +461,14 @@ impl Terminal {
         std::mem::take(&mut self.retired_images)
     }
 
+    pub fn take_all_images(&mut self) -> Vec<Arc<RenderImage>> {
+        let mut out = std::mem::take(&mut self.retired_images);
+        for img in self.inline_images.drain(..) {
+            out.push(img.render_image);
+        }
+        out
+    }
+
     pub fn display_offset(&self) -> usize {
         self.cached_display_offset.load(Ordering::Relaxed)
     }

@@ -481,6 +481,11 @@ impl AgyUsageTracker {
         self.last_scan = Some(Instant::now());
 
         let now_secs = now_unix_secs();
+        // Prune stale (>48h) entries from caches so long-running sessions stay bounded.
+        let cutoff_48h = now_secs.saturating_sub(2 * 86_400);
+        self.cache.retain(|_, c| c.mtime_secs >= cutoff_48h);
+        self.claude_cache.retain(|_, c| c.mtime_secs >= cutoff_48h);
+
         let mut changed = self.refresh_agy(now_secs);
         if self.refresh_claude(now_secs) {
             changed = true;

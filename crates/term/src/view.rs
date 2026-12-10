@@ -1258,6 +1258,14 @@ impl Element for TerminalElement {
                 }
             }
 
+            // Release oversized scratch buffers if a pane ever rendered an unusually long line.
+            for s in &mut scratch.row_texts {
+                if s.capacity() > 16_384 {
+                    s.clear();
+                    s.shrink_to(4_096);
+                }
+            }
+
             (display_offset, history_size, screen_lines, cursor)
         });
 
