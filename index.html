@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Delphin: The Fast, Light Mac Terminal for AI Coding</title>
+  <meta
+    name="description"
+    content="A tiny 7.9 MB Mac terminal built for coding with Antigravity, Claude Code, and OpenCode. Fast startup, low memory, one-click session resume, and live 5-hour limits."
+  />
+  <link rel="icon" type="image/png" href="assets/delphin-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="halftone-stage" aria-hidden="true">
+    <div class="halftone-blur" id="halftone-blur"></div>
+    <canvas class="halftone-canvas" id="halftone-canvas"></canvas>
+  </div>
+  <div class="paper-grain" aria-hidden="true"></div>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <!-- Single frosted surface (R-10 dose cap: 1 element) -->
+  <header class="nav-wrap" id="site-nav">
+    <nav class="nav" aria-label="Primary">
+      <a class="nav-brand" href="#top">
+        <img src="assets/delphin-icon.png" alt="Delphin icon" width="26" height="26" />
+        <span class="brand-wordmark">Delphin</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#features">Features</a>
+        <a href="#agents">Coding Agents</a>
+        <a href="#shortcuts">Shortcuts</a>
+      </div>
+
+      <div class="nav-actions">
+        <a
+          class="nav-link-ext"
+          href="https://github.com/nvmdav1d/Delphin"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+        </a>
+        <a
+          class="btn btn-primary btn-sm"
+          href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.zip"
+        >
+          Download
+        </a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- HERO -->
+    <section id="top" class="hero">
+      <div class="container hero-stack">
+        <img
+          class="hero-icon anim-enter"
+          style="--d: 0ms"
+          src="assets/delphin-icon.png"
+          alt="Delphin macOS app icon"
+          width="88"
+          height="88"
+          fetchpriority="high"
+        />
+
+        <h1 class="hero-title anim-enter" style="--d: 70ms">
+          A simpler, faster Mac terminal<br />
+          <em>for building with AI.</em>
+        </h1>
+
+        <p class="hero-subtitle anim-enter" style="--d: 140ms">
+          Only <strong>7.9 MB</strong>, opens in an instant, and stays light on memory. Jump back
+          into past AI coding sessions in one click, watch your 5-hour limit at a glance, and get
+          notified when an assistant finishes or needs you.
+        </p>
+
+        <div class="hero-cta anim-enter" style="--d: 200ms">
+          <a
+            class="btn btn-primary btn-lg"
+            href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.zip"
+          >
+            Download for Mac
+          </a>
+          <a
+            class="btn btn-secondary btn-lg"
+            href="https://github.com/nvmdav1d/Delphin/releases"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            All Releases
+          </a>
+          <a
+            class="btn btn-ghost btn-lg"
+            href="https://github.com/nvmdav1d/Delphin"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            View Source
+          </a>
+        </div>
+
+        <div class="hero-meta anim-enter" style="--d: 250ms">
+          <span>v0.1.0 for Apple Silicon</span>
+          <span class="meta-sep">·</span>
+          <span>7.9 MB Download</span>
+          <span class="meta-sep">·</span>
+          <span>Guided First-Launch Setup</span>
+          <span class="meta-sep">·</span>
+          <span>Free &amp; Open Source</span>
+        </div>
+
+        <!-- 1:1 Interactive Delphin Window (Catppuccin Mocha default) -->
+        <div class="stage-wrap anim-enter" style="--d: 310ms">
+          <div class="delphin-app" id="delphin-app" data-theme="catppuccin-mocha">
+            <div class="dp-tabbar">
+              <div class="traffic-lights" aria-hidden="true">
+                <span class="tl tl-red"></span>
+                <span class="tl tl-yellow"></span>
+                <span class="tl tl-green"></span>
+              </div>
+
+              <div class="dp-tabs-wrap">
+                <div class="dp-tabs" id="dp-tabs" role="tablist" aria-label="Delphin tabs"></div>
+                <button class="dp-new-tab" id="dp-new-tab" type="button" title="New Tab (⌘T)" aria-label="New Tab">+</button>
+              </div>
+
+              <div class="dp-actions">
+                <button class="dp-icon-btn" id="dp-split-v" type="button" title="Split Right (⌘D)" aria-label="Split Vertically">◫</button>
+                <button class="dp-icon-btn" id="dp-split-h" type="button" title="Split Down (⌘⇧D)" aria-label="Split Horizontally">⬓</button>
+                <button class="dp-icon-btn" id="dp-palette-btn" type="button" title="Command Palette (⌘P)" aria-label="Command Palette">⌘P</button>
+                <button class="dp-icon-btn active" id="dp-sidebar-btn" type="button" title="Toggle Agent Sidebar (⌘⇧S)" aria-label="Toggle Sidebar" aria-pressed="true">✦ 1</button>
+                <button class="dp-icon-btn" id="dp-theme-btn" type="button" title="Cycle Bundled Theme" aria-label="Cycle Theme">⚙</button>
+              </div>
+            </div>
+
+            <div class="dp-main" id="dp-main">
+              <div class="dp-panes" id="dp-panes">
+                <div class="dp-pane active" id="dp-pane-primary">
+                  <div class="dp-term-output" id="dp-term-output" aria-live="polite"></div>
+                  <form class="dp-prompt-row" id="dp-prompt-form" autocomplete="off">
+                    <label for="dp-term-input" class="dp-prompt-cwd" id="dp-prompt-cwd">~/Desktop/proj</label>
+                    <span class="dp-prompt-sym" aria-hidden="true">❯</span>
+                    <input
+                      id="dp-term-input"
+                      class="dp-term-input"
+                      type="text"
+                      spellcheck="false"
+                      placeholder="type help, footprint, agy, claude, theme, clear..."
+                    />
+                  </form>
+                </div>
+                <div class="dp-pane dp-pane-secondary" id="dp-pane-secondary" hidden>
+                  <div class="dp-pane-header">
+                    <span>split · fish</span>
+                    <button type="button" class="dp-pane-close" id="dp-close-split" aria-label="Close split pane">×</button>
+                  </div>
+                  <div class="dp-term-output dp-split-output">
+                    <div><span class="dp-c-blue">~/Desktop/proj</span> <span class="dp-c-muted">on</span> <span class="dp-c-green">main</span></div>
+                    <div><span class="dp-c-muted">❯</span> cargo test --workspace --offline</div>
+                    <div class="dp-c-green">test result: ok. 29 passed; 0 failed; finished in 0.35s</div>
+                  </div>
+                </div>
+              </div>
+
+              <aside class="dp-sidebar" id="dp-sidebar" aria-label="Delphin agent and widget sidebar"></aside>
+            </div>
+
+            <div class="dp-statusbar">
+              <span class="dp-sb-left" id="dp-sb-cwd">~/Desktop/proj</span>
+              <div class="dp-sb-right">
+                <button class="dp-sb-pill" id="dp-sb-agy" type="button" title="Open Usage and Context Details">
+                  <span class="dp-c-blue">⠋</span>
+                  <span class="dp-c-blue dp-med">agy</span>
+                  <span class="dp-c-fg">gemini-2.5-pro</span>
+                  <span class="dp-mini-bar"><span class="dp-mini-fill dp-bg-green" style="width:31%"></span></span>
+                  <span class="dp-c-green">31%</span>
+                  <span class="dp-sb-sep" aria-hidden="true">│</span>
+                  <span class="dp-c-muted">5h</span>
+                  <span class="dp-mini-bar dp-mini-bar-sm"><span class="dp-mini-fill dp-bg-green" style="width:84%"></span></span>
+                  <span class="dp-c-green dp-semi">84% left · 3h 18m</span>
+                </button>
+                <span class="dp-sb-chip"><span class="dp-c-muted">CPU</span> <span class="dp-c-teal">1.8%</span></span>
+                <span class="dp-sb-chip"><span class="dp-c-muted">MEM</span> <span class="dp-c-blue">116M</span></span>
+                <span class="dp-sb-chip"><span class="dp-c-muted">Git</span> <span class="dp-c-green">main</span></span>
+              </div>
+            </div>
+
+            <div class="dp-palette-backdrop" id="dp-palette-backdrop" hidden>
+              <div class="dp-palette" role="dialog" aria-modal="true" aria-label="Delphin Command Palette">
+                <label for="dp-palette-input" class="sr-only">Filter commands</label>
+                <input
+                  id="dp-palette-input"
+                  class="dp-palette-input"
+                  type="text"
+                  placeholder="Type a command..."
+                  autocomplete="off"
+                />
+                <div class="dp-palette-list" id="dp-palette-list"></div>
+              </div>
+            </div>
+          </div>
+          <p class="stage-hint">
+            Interactive preview: type commands (<code>help</code>, <code>footprint</code>, <code>agy</code>, <code>theme</code>), open tabs (<code>+</code>), split panes (<code>◫</code>), or press <code>⌘P</code>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- KEY NUMBERS STRIP -->
+    <section class="metrics-band" aria-label="Headline performance metrics">
+      <div class="container metrics-grid">
+        <div class="metric-item">
+          <div class="metric-num">7.9 MB</div>
+          <div class="metric-title">App Bundle on Disk</div>
+          <p class="metric-sub">24.5× smaller than iTerm2 (194 MB)</p>
+        </div>
+        <div class="metric-item">
+          <div class="metric-num">~0%</div>
+          <div class="metric-title">Idle CPU Usage</div>
+          <p class="metric-sub">Damage-driven Metal frames only</p>
+        </div>
+        <div class="metric-item">
+          <div class="metric-num">116 MB</div>
+          <div class="metric-title">Light on Memory</div>
+          <p class="metric-sub">Leaves RAM free for builds &amp; AI tools</p>
+        </div>
+        <div class="metric-item">
+          <div class="metric-num">+2 MB</div>
+          <div class="metric-title">Per Extra Tab</div>
+          <p class="metric-sub">Open 7 tabs for only 128 MB total</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- BENCHMARKS -->
+    <section id="benchmarks" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">01 / Speed &amp; Memory</span>
+          <h2>Starts fast.<br /><em>Stays light on your Mac.</em></h2>
+          <p>
+            Tested on Apple M3 (macOS 27.2.1) with Activity Monitor's <code>footprint</code> metric.
+            Delphin stays tiny on disk and memory so your Mac stays cool while running builds and AI
+            coding tools.
+          </p>
+        </div>
+
+        <div class="bench-grid">
+          <div class="panel">
+            <div class="bench-header">
+              <div class="segmented" role="tablist" aria-label="Benchmark category">
+                <div class="segmented-indicator" id="seg-indicator" aria-hidden="true"></div>
+                <button class="seg-btn active" role="tab" aria-selected="true" data-metric="bundle">
+                  Bundle Size
+                </button>
+                <button class="seg-btn" role="tab" aria-selected="false" data-metric="footprint">
+                  Memory Footprint
+                </button>
+                <button class="seg-btn" role="tab" aria-selected="false" data-metric="tabs">
+                  7-Tab Scaling
+                </button>
+              </div>
+            </div>
+
+            <div id="bench-bars" class="bench-bars" aria-live="polite"></div>
+            <p id="bench-caption" class="bench-caption"></p>
+          </div>
+
+          <div class="panel">
+            <h3 class="panel-title">Where the 116 MB goes</h3>
+            <p class="panel-desc">
+              No heavy browser engine running in the background. Memory stays flat even across long
+              coding sessions and multiple open tabs.
+            </p>
+
+            <div class="stacked-bar" role="img" aria-label="Memory breakdown: 79 MB Mac display graphics, 24 MB app & tabs, 11 MB macOS system libraries, 1.5 MB background tasks">
+              <span class="seg-gpu" style="width: 68.1%" title="Mac Display & Graphics (~79 MB)"></span>
+              <span class="seg-heap" style="width: 20.7%" title="Delphin App & Tabs (24 MB)"></span>
+              <span class="seg-sys" style="width: 9.5%" title="macOS System Libraries (~11 MB)"></span>
+              <span class="seg-thr" style="width: 1.7%" title="Background Tasks (1.5 MB)"></span>
+            </div>
+
+            <ul class="legend-list">
+              <li>
+                <span class="lg-left"><span class="lg-swatch seg-gpu"></span>Retina Display &amp; Graphics</span>
+                <span class="lg-val">~79 MB</span>
+              </li>
+              <li>
+                <span class="lg-left"><span class="lg-swatch seg-heap"></span>Delphin App &amp; Tabs</span>
+                <span class="lg-val">24 MB</span>
+              </li>
+              <li>
+                <span class="lg-left"><span class="lg-swatch seg-sys"></span>macOS System Frameworks</span>
+                <span class="lg-val">~11 MB</span>
+              </li>
+              <li>
+                <span class="lg-left"><span class="lg-swatch seg-thr"></span>Background Tasks</span>
+                <span class="lg-val">1.5 MB</span>
+              </li>
+            </ul>
+
+            <div class="code-snippet">
+              <div class="code-top">
+                <span>Verify on your Mac</span>
+                <button
+                  class="copy-btn"
+                  type="button"
+                  data-copy="PID=$(pgrep -n delphin)&#10;ps -o pid,rss,%cpu,comm -p &quot;$PID&quot;&#10;footprint &quot;$PID&quot; | head -n 16"
+                >
+                  Copy
+                </button>
+              </div>
+              <pre><code>PID=$(pgrep -n delphin)
+ps -o pid,rss,%cpu,comm -p "$PID"
+footprint "$PID" | head -n 16</code></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-card">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-hl">Delphin</th>
+                <th>iTerm2</th>
+                <th>macOS Terminal.app</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>App Download Size</td>
+                <td class="col-hl"><strong>7.9 MB</strong> (24.5× smaller)</td>
+                <td>194 MB</td>
+                <td>3.5 MB (built-in)</td>
+              </tr>
+              <tr>
+                <td>Memory Usage</td>
+                <td class="col-hl"><strong>116 MB</strong> (1 tab) · <strong>128 MB</strong> (7 tabs)</td>
+                <td>~150–300 MB</td>
+                <td>123 MB</td>
+              </tr>
+              <tr>
+                <td>Idle Battery / CPU</td>
+                <td class="col-hl"><strong>~0% CPU</strong> when idle</td>
+                <td>Low (background polling)</td>
+                <td>~0%</td>
+              </tr>
+              <tr>
+                <td>Quick Session Resume</td>
+                <td class="col-hl">One-click picker (<code>⌘⇧G</code>) for recent AI chats</td>
+                <td>None</td>
+                <td>None</td>
+              </tr>
+              <tr>
+                <td>5-Hour Limit &amp; Context Bar</td>
+                <td class="col-hl">Live remaining quota, reset timer &amp; context bar</td>
+                <td>None</td>
+                <td>None</td>
+              </tr>
+              <tr>
+                <td>Waiting AI Alerts</td>
+                <td class="col-hl">Notifications, Dock badge &amp; <code>⌘⇧J</code> jump shortcut</td>
+                <td>None</td>
+                <td>None</td>
+              </tr>
+              <tr>
+                <td>Drop-Down Quick Terminal</td>
+                <td class="col-hl">Built-in (<code>⌥D</code>, works out of the box)</td>
+                <td>Hotkey Window (manual setup)</td>
+                <td>None</td>
+              </tr>
+              <tr>
+                <td>Right-Click in Finder</td>
+                <td class="col-hl">Works on folders, files, and blank folder space</td>
+                <td>Services submenu only</td>
+                <td>Services submenu only</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES: Flagship Spotlight + Editorial Index (replaces bento mosaic) -->
+    <section id="features" class="section section-tinted">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow">02 / Features</span>
+          <h2>Everything you need for<br /><em>coding with AI assistants.</em></h2>
+          <p>
+            No complicated dotfiles required to get started. Delphin brings your terminals, AI
+            sessions, limits, and Mac shortcuts into one calm workspace.
+          </p>
+        </div>
+
+        <article class="flagship-feature">
+          <div class="flagship-copy">
+            <span class="feat-num">01</span>
+            <h3>Quick Session Resume</h3>
+            <p>
+              Closed a window or restarted your Mac? Press <code>⌘⇧G</code> to see your recent
+              Antigravity, Claude Code, and OpenCode conversations with their titles and context
+              usage, then click any session to reopen it in the exact right folder.
+            </p>
+          </div>
+          <dl class="flagship-specs">
+            <div>
+              <dt>Shortcut</dt>
+              <dd>⌘⇧G from anywhere in Delphin</dd>
+            </div>
+            <div>
+              <dt>Works with</dt>
+              <dd>agy, Claude Code &amp; OpenCode</dd>
+            </div>
+            <div>
+              <dt>Tab titles</dt>
+              <dd>Auto-named with your active agent</dd>
+            </div>
+          </dl>
+        </article>
+
+        <div class="editorial-list">
+          <article class="editorial-item">
+            <span class="feat-num">02</span>
+            <div>
+              <h3>Live 5-Hour Limit &amp; Context Bar</h3>
+              <p>
+                Always see how much of your 5-hour subscription limit is left, when it resets, and
+                how full your AI conversation context is right at the bottom of the window.
+              </p>
+            </div>
+          </article>
+
+          <article class="editorial-item">
+            <span class="feat-num">03</span>
+            <div>
+              <h3>Alerts When an Assistant Waits</h3>
+              <p>
+                Stop flipping through tabs to check if a task is done. Delphin updates your Dock
+                badge, sends a clickable Mac notification, and lets you press <code>⌘⇧J</code> to
+                jump straight to whichever assistant needs your approval.
+              </p>
+            </div>
+          </article>
+
+          <article class="editorial-item">
+            <span class="feat-num">04</span>
+            <div>
+              <h3>Fast Startup &amp; Low Memory</h3>
+              <p>
+                At just 7.9 MB and ~116 MB of memory, Delphin opens instantly and uses near-zero CPU
+                when idle, leaving plenty of room for local servers, Docker, and AI tools.
+              </p>
+            </div>
+          </article>
+
+          <article class="editorial-item">
+            <span class="feat-num">05</span>
+            <div>
+              <h3>Drop-Down Terminal &amp; Flexible Tabs</h3>
+              <p>
+                Press <code>⌥D</code> anywhere on your Mac to slide down a quick terminal, switch
+                tabs with <code>⌘1</code>–<code>⌘9</code> or <code>⌥Tab</code>, drag a tab into its
+                own window, or drop screenshots and GIFs right in.
+              </p>
+            </div>
+          </article>
+
+          <article class="editorial-item">
+            <span class="feat-num">06</span>
+            <div>
+              <h3>Easy Setup &amp; Finder Right-Click</h3>
+              <p>
+                A guided welcome setup configures macOS permissions, themes, fonts, and AI
+                connectors in seconds. Right-click any folder (or blank space inside it) in Finder to
+                choose Open in Delphin.
+              </p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- CODING AGENTS -->
+    <section id="agents" class="section">
+      <div class="container agents-grid">
+        <div class="agents-copy">
+          <span class="eyebrow">03 / AI Assistants</span>
+          <h2>Works with the AI tools<br /><em>you already use.</em></h2>
+          <p>
+            Pick which coding assistants you use during Delphin's first-launch setup. Delphin
+            connects them automatically so you always see what is running, how much quota is left,
+            and when an assistant needs your input.
+          </p>
+          <ul class="feature-bullets">
+            <li>Live <strong>5-hour limit remaining</strong>, reset countdown, and weekly quota</li>
+            <li>Conversation context bar and one-click <code>/compact</code> when context gets high</li>
+            <li>Clickable Mac notifications + Dock badge when a session pauses or finishes</li>
+            <li>Launch new agents with <code>⌘⇧A</code> or resume old ones with <code>⌘⇧G</code></li>
+          </ul>
+        </div>
+
+        <div class="agent-cards">
+          <div class="agent-tile">
+            <div class="agent-top">
+              <h4>Antigravity (<code>agy</code>)</h4>
+              <span class="agent-badge">Full Support</span>
+            </div>
+            <p>Live 5-hour quota, context bar, tool badges, alerts, and one-click resume.</p>
+          </div>
+          <div class="agent-tile">
+            <div class="agent-top">
+              <h4>Claude Code</h4>
+              <span class="agent-badge">Full Support</span>
+            </div>
+            <p>Approval alerts, session cost &amp; context tracking, and quick session resume.</p>
+          </div>
+          <div class="agent-tile">
+            <div class="agent-top">
+              <h4>OpenCode</h4>
+              <span class="agent-badge">Plugin Built-In</span>
+            </div>
+            <p>One-click plugin setup, active model display, and direct session continuation.</p>
+          </div>
+          <div class="agent-tile">
+            <div class="agent-top">
+              <h4>Codex &amp; Gemini CLI</h4>
+              <span class="agent-badge">Auto-Detected</span>
+            </div>
+            <p>Automatic detection, smart tab names, Dock notifications, and quick launcher.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SHORTCUTS & DOWNLOAD -->
+    <section id="shortcuts" class="section section-tinted">
+      <div class="container bottom-grid">
+        <div>
+          <span class="eyebrow">04 / Shortcuts</span>
+          <h2>Built for <em>muscle memory.</em></h2>
+          <p class="muted-lead">Every action is customizable in Settings with live conflict detection.</p>
+          <div class="shortcut-list">
+            <div class="sc-item"><span>Command Palette</span><kbd>⌘P</kbd></div>
+            <div class="sc-item"><span>Agent Launcher</span><kbd>⌘⇧A</kbd></div>
+            <div class="sc-item"><span>Jump to Waiting Agent</span><kbd>⌘⇧J</kbd></div>
+            <div class="sc-item"><span>Resume Coding Session</span><kbd>⌘⇧G</kbd></div>
+            <div class="sc-item"><span>Toggle Agent Sidebar</span><kbd>⌘⇧S</kbd></div>
+            <div class="sc-item"><span>Slide-Down Quick Terminal</span><kbd>⌥D</kbd></div>
+            <div class="sc-item"><span>Switch Tabs 1–9</span><kbd>⌘1…9</kbd></div>
+            <div class="sc-item"><span>Cycle Tabs</span><kbd>⌥Tab</kbd></div>
+            <div class="sc-item"><span>Split Right / Down</span><kbd>⌘D / ⌘⇧D</kbd></div>
+            <div class="sc-item"><span>Instant Replay</span><kbd>⌘⌥R</kbd></div>
+          </div>
+        </div>
+
+        <div id="download" class="download-panel">
+          <img
+            src="assets/delphin-icon.png"
+            alt="Delphin app icon"
+            width="60"
+            height="60"
+          />
+          <h3>Get Delphin for macOS</h3>
+          <p>
+            Apple Silicon (<code>arm64</code>) · Unzip, drag <code>Delphin.app</code> to
+            Applications, and follow the 4-step welcome setup.
+          </p>
+
+          <div class="dl-actions">
+            <a
+              class="btn btn-primary btn-lg btn-block"
+              href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.zip"
+            >
+              Download Delphin-macos-arm64.zip
+            </a>
+            <a
+              class="btn btn-secondary btn-block"
+              href="https://github.com/nvmdav1d/Delphin/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Browse All Releases on GitHub
+            </a>
+          </div>
+
+          <div class="code-snippet">
+            <div class="code-top">
+              <span>Or build from source</span>
+              <button
+                class="copy-btn"
+                type="button"
+                data-copy="git clone https://github.com/nvmdav1d/Delphin&#10;cd Delphin && cargo build --release&#10;sh ./scripts/bundle-macos.sh"
+              >
+                Copy
+              </button>
+            </div>
+            <pre><code>git clone https://github.com/nvmdav1d/Delphin
+cd Delphin && cargo build --release
+sh ./scripts/bundle-macos.sh</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/delphin-icon.png" alt="" width="20" height="20" aria-hidden="true" />
+        <span>Delphin</span>
+        <span class="footer-note">· Crafted in Rust &amp; Metal GPUI</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/nvmdav1d/Delphin" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/nvmdav1d/Delphin/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#top">Back to top</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
