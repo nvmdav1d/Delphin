@@ -1,0 +1,11 @@
+name = "Alucard (Dracula Light)"
+foreground = "#1f1f1f"
+background = "#fffbeb"
+cursor = "#644ac9"
+selection = "#cfcfde80"
+ansi = [
+  "#1f1f1f", "#cb3a2a", "#14710a", "#846e15",
+  "#644ac9", "#a3144d", "#036a96", "#6c664b",
+  "#6c664b", "#d74c3d", "#198d0c", "#9e841a",
+  "#785ee0", "#bf185a", "#047fb4", "#f5f5f5",
+]

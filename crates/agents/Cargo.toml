@@ -1,0 +1,12 @@
+[package]
+name = "delphin-agents"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+delphin-ipc = { path = "../ipc" }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml_edit.workspace = true

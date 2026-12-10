@@ -1,0 +1,642 @@
+//! Extensible widget system: built-in macOS hardware/git/clock/agy widgets + custom `[[widget]]` commands.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use delphin_config::{WidgetConfig, WidgetKind};
+use delphin_term::parse_hex_color;
+use gpui::Hsla;
+use serde::Deserialize;
+
+#[derive(Debug, Clone)]
+pub struct WidgetValue {
+    pub text: String,
+    pub detail: Option<String>,
+    pub percent: Option<f32>,
+    pub color: Option<Hsla>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoryBreakdown {
+    pub total_gb: f32,
+    pub used_gb: f32,
+    pub active_gb: f32,
+    pub wired_gb: f32,
+    pub compressed_gb: f32,
+    pub free_gb: f32,
+    pub delphin_mb: f32,
+    pub agy_mb: f32,
+    pub agy_procs: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CpuBreakdown {
+    pub total_percent: f32,
+    pub user_percent: f32,
+    pub system_percent: f32,
+    pub idle_percent: f32,
+    pub cores: usize,
+    pub load_avg: [f64; 3],
+}
+
+/// Holds live values and expanded breakdowns for hardware, git, clock, and custom command widgets.
+pub struct WidgetManager {
+    prev_cpu: Option<(u64, u64, u64, u64)>, // user, system, idle, nice
+    pub cpu: CpuBreakdown,
+    pub mem: MemoryBreakdown,
+    pub git_branch: Option<String>,
+    pub git_repo_root: Option<String>,
+    pub clock_text: String,
+    pub clock_full: String,
+    last_hw_sample: Instant,
+    custom_values: HashMap<String, WidgetValue>,
+    custom_last_run: HashMap<String, Instant>,
+    custom_in_flight: Arc<Mutex<HashSet<String>>>,
+    custom_tx: smol::channel::Sender<(String, WidgetValue)>,
+    pub custom_rx: smol::channel::Receiver<(String, WidgetValue)>,
+}
+
+impl Default for WidgetManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WidgetManager {
+    pub fn new() -> Self {
+        let (custom_tx, custom_rx) = smol::channel::unbounded();
+        let (hhmm, full) = local_time_strings();
+        let mut mgr = Self {
+            prev_cpu: None,
+            cpu: CpuBreakdown {
+                cores: cpu_core_count(),
+                ..CpuBreakdown::default()
+            },
+            mem: MemoryBreakdown::default(),
+            git_branch: None,
+            git_repo_root: None,
+            clock_text: hhmm,
+            clock_full: full,
+            last_hw_sample: Instant::now() - Duration::from_secs(10),
+            custom_values: HashMap::new(),
+            custom_last_run: HashMap::new(),
+            custom_in_flight: Arc::new(Mutex::new(HashSet::new())),
+            custom_tx,
+            custom_rx,
+        };
+        mgr.sample_hardware(false);
+        mgr
+    }
+
+    pub fn apply_custom_result(&mut self, id: String, val: WidgetValue) {
+        self.custom_values.insert(id, val);
+    }
+
+    pub fn force_refresh_custom(&mut self, id: &str) {
+        self.custom_last_run.remove(id);
+    }
+
+    /// Called on the 500ms background tick. Updates built-in metrics (throttled to ~2s)
+    /// and schedules due custom `[[widget]]` commands asynchronously.
+    pub fn tick(
+        &mut self,
+        widgets: &[WidgetConfig],
+        active_cwd: Option<&str>,
+        detailed_mem: bool,
+    ) -> bool {
+        let mut changed = false;
+
+        // Refresh built-in hardware/clock/git every ~2s.
+        if self.last_hw_sample.elapsed() >= Duration::from_secs(2) {
+            self.last_hw_sample = Instant::now();
+            let need_cpu = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Cpu);
+            let need_mem =
+                detailed_mem || widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Memory);
+            let need_git = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Git);
+            let need_clock = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Clock);
+
+            if need_cpu || need_mem {
+                let prev_cpu_pct = self.cpu.total_percent.round() as u32;
+                let prev_mem_tenths = (self.mem.used_gb * 10.0).round() as u32;
+                let prev_delphin_mb = self.mem.delphin_mb.round() as u32;
+                let prev_agy_mb = self.mem.agy_mb.round() as u32;
+                self.sample_hardware(detailed_mem);
+                let cpu_changed = need_cpu && (self.cpu.total_percent.round() as u32) != prev_cpu_pct;
+                let mem_changed = need_mem
+                    && ((self.mem.used_gb * 10.0).round() as u32 != prev_mem_tenths
+                        || (detailed_mem
+                            && ((self.mem.delphin_mb.round() as u32) != prev_delphin_mb
+                                || (self.mem.agy_mb.round() as u32) != prev_agy_mb)));
+                if cpu_changed || mem_changed {
+                    changed = true;
+                }
+            }
+            if need_git {
+                let next_git = active_cwd.and_then(|c| detect_git_info(Path::new(c)));
+                let (next_branch, next_root) = match next_git {
+                    Some((b, r)) => (Some(b), Some(r)),
+                    None => (None, None),
+                };
+                if next_branch != self.git_branch || next_root != self.git_repo_root {
+                    self.git_branch = next_branch;
+                    self.git_repo_root = next_root;
+                    changed = true;
+                }
+            }
+            if need_clock {
+                let (next_clock, next_full) = local_time_strings();
+                if next_clock != self.clock_text || next_full != self.clock_full {
+                    self.clock_text = next_clock;
+                    self.clock_full = next_full;
+                    changed = true;
+                }
+            }
+        }
+
+        // Trigger due custom command widgets on background threads.
+        for w in widgets {
+            if !w.enabled || w.kind != WidgetKind::Command {
+                continue;
+            }
+            let Some(ref cmd) = w.command else {
+                continue;
+            };
+            let interval = Duration::from_secs(w.interval_secs.max(1));
+            let due = self
+                .custom_last_run
+                .get(&w.id)
+                .is_none_or(|t| t.elapsed() >= interval);
+            if !due {
+                continue;
+            }
+            {
+                let Ok(mut inflight) = self.custom_in_flight.lock() else {
+                    continue;
+                };
+                if !inflight.insert(w.id.clone()) {
+                    continue;
+                }
+            }
+            self.custom_last_run.insert(w.id.clone(), Instant::now());
+            let id = w.id.clone();
+            let cmd = cmd.clone();
+            let cwd = active_cwd.map(str::to_string);
+            let tx = self.custom_tx.clone();
+            let inflight = self.custom_in_flight.clone();
+
+            std::thread::spawn(move || {
+                let mut proc = std::process::Command::new("/bin/sh");
+                proc.args(["-c", &cmd]);
+                if let Some(ref dir) = cwd {
+                    proc.current_dir(dir);
+                }
+                if let Ok(out) = proc.output() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(val) = parse_command_output(&stdout) {
+                        let _ = tx.try_send((id.clone(), val));
+                    }
+                }
+                if let Ok(mut set) = inflight.lock() {
+                    set.remove(&id);
+                }
+            });
+        }
+
+        changed
+    }
+
+    pub fn value_for(&self, w: &WidgetConfig) -> Option<WidgetValue> {
+        let override_color = w.color.as_deref().and_then(parse_hex_color);
+        let mem_pct = if self.mem.total_gb > 0.0 {
+            (self.mem.used_gb / self.mem.total_gb * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let mut val = match w.kind {
+            WidgetKind::Cpu => Some(WidgetValue {
+                text: format!("{:.0}%", self.cpu.total_percent),
+                detail: Some(format!("{} cores · load {:.2}", self.cpu.cores, self.cpu.load_avg[0])),
+                percent: Some((self.cpu.total_percent / 100.0).clamp(0.0, 1.0)),
+                color: Some(usage_color(self.cpu.total_percent / 100.0)),
+            }),
+            WidgetKind::Memory => Some(WidgetValue {
+                text: format!("{:.1}/{:.0}G", self.mem.used_gb, self.mem.total_gb),
+                detail: Some(format!("{mem_pct:.0}% RAM · click for breakdown")),
+                percent: Some((mem_pct / 100.0).clamp(0.0, 1.0)),
+                color: Some(usage_color(mem_pct / 100.0)),
+            }),
+            WidgetKind::Git => self.git_branch.as_ref().map(|b| WidgetValue {
+                text: b.clone(),
+                detail: self.git_repo_root.clone(),
+                percent: None,
+                color: Some(delphin_term::hex(0xcba6f7)),
+            }),
+            WidgetKind::Clock => Some(WidgetValue {
+                text: self.clock_text.clone(),
+                detail: Some(self.clock_full.clone()),
+                percent: None,
+                color: None,
+            }),
+            WidgetKind::Command => self.custom_values.get(&w.id).cloned(),
+            WidgetKind::AgyTokens => None, // rendered directly from AgyUsageSnapshot
+        }?;
+        if override_color.is_some() {
+            val.color = override_color;
+        }
+        Some(val)
+    }
+
+    pub fn sample_hardware(&mut self, include_per_process: bool) {
+        if let Some((u, s, i, n)) = read_macos_cpu_ticks() {
+            if let Some((pu, ps, pi, pn)) = self.prev_cpu {
+                let du = u.saturating_sub(pu);
+                let ds = s.saturating_sub(ps);
+                let di = i.saturating_sub(pi);
+                let dn = n.saturating_sub(pn);
+                let dt = du + ds + di + dn;
+                if dt > 0 {
+                    let f = 100.0 / dt as f64;
+                    self.cpu.user_percent = ((du + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                    self.cpu.system_percent = (ds as f64 * f).clamp(0.0, 100.0) as f32;
+                    self.cpu.idle_percent = (di as f64 * f).clamp(0.0, 100.0) as f32;
+                    self.cpu.total_percent =
+                        ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                }
+            }
+            self.prev_cpu = Some((u, s, i, n));
+        }
+        self.cpu.load_avg = read_load_avg();
+
+        if let Some(mut mem) = read_macos_memory_breakdown() {
+            if include_per_process {
+                let (delphin_mb, agy_mb, agy_procs) = read_process_memory_mb();
+                mem.delphin_mb = delphin_mb;
+                mem.agy_mb = agy_mb;
+                mem.agy_procs = agy_procs;
+            } else {
+                mem.delphin_mb = self.mem.delphin_mb;
+                mem.agy_mb = self.mem.agy_mb;
+                mem.agy_procs = self.mem.agy_procs;
+            }
+            self.mem = mem;
+        }
+    }
+}
+
+pub fn usage_color(ratio: f32) -> Hsla {
+    if ratio >= 0.85 {
+        delphin_term::hex(0xf38ba8) // red
+    } else if ratio >= 0.65 {
+        delphin_term::hex(0xfab387) // orange
+    } else {
+        delphin_term::hex(0xa6e3a1) // green
+    }
+}
+
+#[derive(Deserialize)]
+struct CustomJsonOutput {
+    text: String,
+    #[serde(default)]
+    detail: Option<String>,
+    #[serde(default)]
+    percent: Option<f32>,
+    #[serde(default)]
+    color: Option<String>,
+}
+
+/// Parse custom command stdout: either JSON `{"text","detail","percent","color"}` or plain first line.
+pub fn parse_command_output(stdout: &str) -> Option<WidgetValue> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(parsed) = serde_json::from_str::<CustomJsonOutput>(trimmed)
+    {
+        return Some(WidgetValue {
+            text: parsed.text,
+            detail: parsed.detail,
+            percent: parsed.percent.map(|p| {
+                if p > 1.0 {
+                    (p / 100.0).clamp(0.0, 1.0)
+                } else {
+                    p.clamp(0.0, 1.0)
+                }
+            }),
+            color: parsed.color.as_deref().and_then(parse_hex_color),
+        });
+    }
+    let first_line = trimmed.lines().next()?.trim();
+    if first_line.is_empty() {
+        return None;
+    }
+    Some(WidgetValue {
+        text: first_line.to_string(),
+        detail: None,
+        percent: None,
+        color: None,
+    })
+}
+
+/// Walk up from `dir` to find `.git/HEAD` and return `(branch_or_sha, repo_root)`.
+pub fn detect_git_info(dir: &Path) -> Option<(String, String)> {
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        let head_path = p.join(".git").join("HEAD");
+        if let Ok(raw) = std::fs::read_to_string(&head_path) {
+            let line = raw.trim();
+            let root = p.to_string_lossy().into_owned();
+            if let Some(branch) = line.strip_prefix("ref: refs/heads/") {
+                return Some((branch.to_string(), root));
+            }
+            if line.len() >= 7 {
+                return Some((line[..7].to_string(), root));
+            }
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+fn local_time_strings() -> (String, String) {
+    let mut t: libc::time_t = 0;
+    unsafe {
+        libc::time(&mut t);
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        let hhmm = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        let months = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let day = days.get(tm.tm_wday as usize).copied().unwrap_or("");
+        let mon = months.get(tm.tm_mon as usize).copied().unwrap_or("");
+        let full = format!(
+            "{day} {:02} {mon} {} · {:02}:{:02}:{:02}",
+            tm.tm_mday,
+            tm.tm_year + 1900,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        );
+        (hhmm, full)
+    }
+}
+
+fn cpu_core_count() -> usize {
+    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    n.max(1) as usize
+}
+
+fn read_load_avg() -> [f64; 3] {
+    let mut avg = [0.0f64; 3];
+    unsafe {
+        libc::getloadavg(avg.as_mut_ptr(), 3);
+    }
+    avg
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_cpu_ticks() -> Option<(u64, u64, u64, u64)> {
+    const HOST_CPU_LOAD_INFO: i32 = 3;
+    const HOST_CPU_LOAD_INFO_COUNT: u32 = 4;
+
+    unsafe extern "C" {
+        fn mach_host_self() -> u32;
+        fn host_statistics(
+            host_priv: u32,
+            flavor: i32,
+            host_info_out: *mut u32,
+            host_info_out_cnt: *mut u32,
+        ) -> i32;
+    }
+
+    let mut info = [0u32; 4]; // user, system, idle, nice
+    let mut count = HOST_CPU_LOAD_INFO_COUNT;
+    let kr = unsafe { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, info.as_mut_ptr(), &mut count) };
+    if kr != 0 {
+        return None;
+    }
+    Some((info[0] as u64, info[1] as u64, info[2] as u64, info[3] as u64))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_macos_cpu_ticks() -> Option<(u64, u64, u64, u64)> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn read_macos_memory_breakdown() -> Option<MemoryBreakdown> {
+    const HOST_VM_INFO64: i32 = 4;
+    const HOST_VM_INFO64_COUNT: u32 = 38;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct VmStat64 {
+        free_count: u32,
+        active_count: u32,
+        inactive_count: u32,
+        wire_count: u32,
+        zero_fill_count: u64,
+        reactivations: u64,
+        pageins: u64,
+        pageouts: u64,
+        faults: u64,
+        cow_faults: u64,
+        lookups: u64,
+        hits: u64,
+        purges: u64,
+        purgeable_count: u32,
+        speculative_count: u32,
+        decompressions: u64,
+        compressions: u64,
+        swapins: u64,
+        swapouts: u64,
+        compressor_page_count: u32,
+        throttled_count: u32,
+        external_page_count: u32,
+        internal_page_count: u32,
+        total_uncompressed_pages_in_compressor: u64,
+    }
+
+    unsafe extern "C" {
+        fn mach_host_self() -> u32;
+        fn host_statistics64(
+            host_priv: u32,
+            flavor: i32,
+            host_info_out: *mut VmStat64,
+            host_info_out_cnt: *mut u32,
+        ) -> i32;
+    }
+
+    let mut total_bytes: u64 = 0;
+    let mut len = std::mem::size_of::<u64>();
+    let name = b"hw.memsize\0";
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr().cast(),
+            (&mut total_bytes as *mut u64).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || total_bytes == 0 {
+        return None;
+    }
+
+    let mut vm = VmStat64::default();
+    let mut count = HOST_VM_INFO64_COUNT;
+    let kr = unsafe { host_statistics64(mach_host_self(), HOST_VM_INFO64, &mut vm, &mut count) };
+    if kr != 0 {
+        return None;
+    }
+
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as f64;
+    let gb = 1024.0 * 1024.0 * 1024.0;
+    let to_gb = |pages: u32| (pages as f64 * page_size / gb) as f32;
+
+    let active_gb = to_gb(vm.active_count);
+    let wired_gb = to_gb(vm.wire_count);
+    let compressed_gb = to_gb(vm.compressor_page_count);
+    let used_gb = active_gb + wired_gb + compressed_gb;
+    let total_gb = (total_bytes as f64 / gb) as f32;
+    let free_gb = (total_gb - used_gb).max(0.0);
+
+    Some(MemoryBreakdown {
+        total_gb,
+        used_gb,
+        active_gb,
+        wired_gb,
+        compressed_gb,
+        free_gb,
+        delphin_mb: 0.0,
+        agy_mb: 0.0,
+        agy_procs: 0,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_macos_memory_breakdown() -> Option<MemoryBreakdown> {
+    None
+}
+
+/// Measure live RSS memory (in MB) for Delphin itself and all running `agy` / Antigravity processes
+/// using macOS `libproc` (`proc_listallpids`, `proc_pidpath`, `proc_pidinfo`).
+#[cfg(target_os = "macos")]
+fn read_process_memory_mb() -> (f32, f32, usize) {
+    const PROC_PIDTASKINFO: libc::c_int = 4;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcTaskInfo {
+        pti_virtual_size: u64,
+        pti_resident_size: u64,
+        pti_total_user: u64,
+        pti_total_system: u64,
+        pti_threads_user: u64,
+        pti_threads_system: u64,
+        pti_policy: i32,
+        pti_faults: i32,
+        pti_pageins: i32,
+        pti_cow_faults: i32,
+        pti_messages_sent: i32,
+        pti_messages_received: i32,
+        pti_syscalls_mach: i32,
+        pti_syscalls_unix: i32,
+        pti_csw: i32,
+        pti_threadnum: i32,
+        pti_numrunning: i32,
+        pti_priority: i32,
+    }
+
+    unsafe extern "C" {
+        fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
+        fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+        fn proc_pidinfo(
+            pid: libc::c_int,
+            flavor: libc::c_int,
+            arg: u64,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+    }
+
+    let rss_mb = |pid: libc::c_int| -> f32 {
+        let mut info = ProcTaskInfo::default();
+        let sz = std::mem::size_of::<ProcTaskInfo>() as libc::c_int;
+        let ret = unsafe { proc_pidinfo(pid, PROC_PIDTASKINFO, 0, (&mut info as *mut ProcTaskInfo).cast(), sz) };
+        if ret == sz {
+            info.pti_resident_size as f32 / (1024.0 * 1024.0)
+        } else {
+            0.0
+        }
+    };
+
+    let self_pid = std::process::id() as libc::c_int;
+    let delphin_mb = rss_mb(self_pid);
+
+    let mut pids = vec![0i32; 2048];
+    let count = unsafe {
+        proc_listallpids(
+            pids.as_mut_ptr().cast(),
+            (pids.len() * std::mem::size_of::<i32>()) as libc::c_int,
+        )
+    };
+    if count <= 0 {
+        return (delphin_mb, 0.0, 0);
+    }
+
+    let mut agy_mb = 0.0f32;
+    let mut agy_procs = 0usize;
+    let mut path_buf = [0u8; 1024];
+
+    for &pid in pids.iter().take((count as usize).min(pids.len())) {
+        if pid <= 0 {
+            continue;
+        }
+        let plen = unsafe { proc_pidpath(pid, path_buf.as_mut_ptr().cast(), path_buf.len() as u32) };
+        if plen <= 0 {
+            continue;
+        }
+        let path_str = String::from_utf8_lossy(&path_buf[..(plen as usize).min(path_buf.len())])
+            .to_ascii_lowercase();
+        if path_str.contains("/agy") || path_str.contains("antigravity") {
+            let mb = rss_mb(pid);
+            if mb > 0.0 {
+                agy_mb += mb;
+                agy_procs += 1;
+            }
+        }
+    }
+
+    (delphin_mb, agy_mb, agy_procs)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn read_process_memory_mb() -> (f32, f32, usize) {
+    (0.0, 0.0, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_plain_and_json_custom_widget_outputs() {
+        let plain = parse_command_output("  87%\nignored second line").unwrap();
+        assert_eq!(plain.text, "87%");
+        assert!(plain.percent.is_none());
+
+        let json = parse_command_output(
+            r##"{"text":"87%","detail":"Charging","percent":87,"color":"#a6e3a1"}"##,
+        )
+        .unwrap();
+        assert_eq!(json.text, "87%");
+        assert_eq!(json.detail.as_deref(), Some("Charging"));
+        assert!((json.percent.unwrap() - 0.87).abs() < 0.001);
+        assert!(json.color.is_some());
+    }
+}

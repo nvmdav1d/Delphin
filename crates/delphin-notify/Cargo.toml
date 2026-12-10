@@ -1,0 +1,12 @@
+[package]
+name = "delphin-notify"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+base64.workspace = true
+delphin-agents = { path = "../agents" }
+delphin-ipc = { path = "../ipc" }
+
+[dev-dependencies]
+smol.workspace = true

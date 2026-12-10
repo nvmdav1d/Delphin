@@ -1,0 +1,200 @@
+//! Overlay modals: Command Palette (Cmd+Shift+P), Agent Launcher (Cmd+Shift+A), and Hook Consent.
+
+use delphin_agents::HookTarget;
+use delphin_ipc::AgentKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LaunchTarget {
+    #[default]
+    NewTab,
+    SplitRight,
+    SplitDown,
+}
+
+impl LaunchTarget {
+    pub fn next(self) -> Self {
+        match self {
+            Self::NewTab => Self::SplitRight,
+            Self::SplitRight => Self::SplitDown,
+            Self::SplitDown => Self::NewTab,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewTab => "new tab",
+            Self::SplitRight => "split right",
+            Self::SplitDown => "split down",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaletteCommand {
+    NewTab,
+    NewWindow,
+    DetachTabToNewWindow,
+    MergeAllWindows,
+    SplitVertical,
+    SplitHorizontal,
+    EqualizeSplits,
+    ClosePane,
+    ToggleSidebar,
+    OpenSettings,
+    ToggleQuickTerminal,
+    Find,
+    ClearScrollback,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ToggleBroadcast,
+    ToggleZoomPane,
+    CopyLastOutput,
+    SendOutputToAgy,
+    OpenSnippets,
+    SaveSession,
+    RestoreSession,
+    ToggleReplay,
+    RenameTab,
+    ReopenClosedTab,
+    PasteHistory,
+    SetMark,
+    PrevMark,
+    NextMark,
+    EmbedImage,
+    ResumeAgyPicker,
+    ContinueAgyLatest,
+    JumpNextWaitingAgent,
+    InstallHooks,
+    RemoveHooks,
+    LaunchAgent(AgentKind),
+    LaunchAgentContinue(AgentKind),
+}
+
+#[derive(Debug, Clone)]
+pub struct PaletteItem {
+    pub title: &'static str,
+    pub action_id: Option<&'static str>,
+    pub fallback_shortcut: &'static str,
+    pub command: PaletteCommand,
+}
+
+pub const COMMAND_ITEMS: &[PaletteItem] = &[
+    PaletteItem { title: "New Tab", action_id: Some("new_tab"), fallback_shortcut: "⌘T", command: PaletteCommand::NewTab },
+    PaletteItem { title: "New Window", action_id: Some("new_window"), fallback_shortcut: "⌘N", command: PaletteCommand::NewWindow },
+    PaletteItem { title: "Move Tab to New Window", action_id: Some("detach_tab"), fallback_shortcut: "⌘⇧N", command: PaletteCommand::DetachTabToNewWindow },
+    PaletteItem { title: "Merge All Windows", action_id: None, fallback_shortcut: "", command: PaletteCommand::MergeAllWindows },
+    PaletteItem { title: "Reopen Closed Tab", action_id: Some("reopen_tab"), fallback_shortcut: "⌘⇧T", command: PaletteCommand::ReopenClosedTab },
+    PaletteItem { title: "Split Vertically", action_id: Some("split_vertical"), fallback_shortcut: "⌘D", command: PaletteCommand::SplitVertical },
+    PaletteItem { title: "Split Horizontally", action_id: Some("split_horizontal"), fallback_shortcut: "⌘⇧D", command: PaletteCommand::SplitHorizontal },
+    PaletteItem { title: "Maximize / Restore Pane", action_id: Some("toggle_zoom_pane"), fallback_shortcut: "⌘⇧↩", command: PaletteCommand::ToggleZoomPane },
+    PaletteItem { title: "Equalize Split Sizes", action_id: Some("equalize_splits"), fallback_shortcut: "⌘⇧E", command: PaletteCommand::EqualizeSplits },
+    PaletteItem { title: "Close Pane", action_id: Some("close_pane"), fallback_shortcut: "⌘W", command: PaletteCommand::ClosePane },
+    PaletteItem { title: "Toggle Agent Sidebar", action_id: Some("toggle_sidebar"), fallback_shortcut: "⌘⇧S", command: PaletteCommand::ToggleSidebar },
+    PaletteItem { title: "Jump to Next Waiting Agent", action_id: Some("jump_waiting_agent"), fallback_shortcut: "⌘⇧J", command: PaletteCommand::JumpNextWaitingAgent },
+    PaletteItem { title: "Open Settings", action_id: Some("open_settings"), fallback_shortcut: "⌘,", command: PaletteCommand::OpenSettings },
+    PaletteItem { title: "Toggle Quick Terminal", action_id: None, fallback_shortcut: "⌥D", command: PaletteCommand::ToggleQuickTerminal },
+    PaletteItem { title: "Find in Terminal", action_id: Some("find"), fallback_shortcut: "⌘F", command: PaletteCommand::Find },
+    PaletteItem { title: "Embed GIF / Image Inline…", action_id: None, fallback_shortcut: "", command: PaletteCommand::EmbedImage },
+    PaletteItem { title: "Copy Last Command Output", action_id: Some("copy_last_output"), fallback_shortcut: "⌘⌥C", command: PaletteCommand::CopyLastOutput },
+    PaletteItem { title: "Send Last Output to agy", action_id: Some("send_output_to_agy"), fallback_shortcut: "⌘⌥A", command: PaletteCommand::SendOutputToAgy },
+    PaletteItem { title: "Command Snippets…", action_id: Some("open_snippets"), fallback_shortcut: "⌘⇧K", command: PaletteCommand::OpenSnippets },
+    PaletteItem { title: "Instant Replay (Scrub Screen)", action_id: Some("toggle_replay"), fallback_shortcut: "⌘⌥R", command: PaletteCommand::ToggleReplay },
+    PaletteItem { title: "Save Workspace Session", action_id: None, fallback_shortcut: "", command: PaletteCommand::SaveSession },
+    PaletteItem { title: "Restore Last Workspace Session", action_id: None, fallback_shortcut: "", command: PaletteCommand::RestoreSession },
+    PaletteItem { title: "Paste History", action_id: Some("paste_history"), fallback_shortcut: "⌘⇧H", command: PaletteCommand::PasteHistory },
+    PaletteItem { title: "Drop Scrollback Mark", action_id: Some("set_mark"), fallback_shortcut: "⌘⇧M", command: PaletteCommand::SetMark },
+    PaletteItem { title: "Jump to Previous Prompt / Mark", action_id: Some("prev_mark"), fallback_shortcut: "⌘⇧↑", command: PaletteCommand::PrevMark },
+    PaletteItem { title: "Jump to Next Prompt / Mark", action_id: Some("next_mark"), fallback_shortcut: "⌘⇧↓", command: PaletteCommand::NextMark },
+    PaletteItem { title: "Clear Scrollback", action_id: Some("clear_scrollback"), fallback_shortcut: "⌘K", command: PaletteCommand::ClearScrollback },
+    PaletteItem { title: "Toggle Broadcast Input (All Panes)", action_id: Some("toggle_broadcast"), fallback_shortcut: "⌘⌥I", command: PaletteCommand::ToggleBroadcast },
+    PaletteItem { title: "Rename Current Tab", action_id: Some("rename_tab"), fallback_shortcut: "⌘⇧R", command: PaletteCommand::RenameTab },
+    PaletteItem { title: "Zoom In Font", action_id: Some("zoom_in"), fallback_shortcut: "⌘+", command: PaletteCommand::ZoomIn },
+    PaletteItem { title: "Zoom Out Font", action_id: Some("zoom_out"), fallback_shortcut: "⌘-", command: PaletteCommand::ZoomOut },
+    PaletteItem { title: "Reset Font Zoom", action_id: Some("zoom_reset"), fallback_shortcut: "⌘0", command: PaletteCommand::ZoomReset },
+    PaletteItem { title: "Install Agent Hooks", action_id: None, fallback_shortcut: "", command: PaletteCommand::InstallHooks },
+    PaletteItem { title: "Remove Agent Hooks", action_id: None, fallback_shortcut: "", command: PaletteCommand::RemoveHooks },
+    PaletteItem { title: "Launch Claude Code", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Claude) },
+    PaletteItem { title: "Launch Codex", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Codex) },
+    PaletteItem { title: "Launch OpenCode", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Opencode) },
+    PaletteItem { title: "Launch Gemini CLI", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Gemini) },
+    PaletteItem { title: "Launch agy", action_id: None, fallback_shortcut: "", command: PaletteCommand::LaunchAgent(AgentKind::Agy) },
+    PaletteItem { title: "Resume agy Session…", action_id: Some("resume_agy"), fallback_shortcut: "⌘⇧G", command: PaletteCommand::ResumeAgyPicker },
+    PaletteItem { title: "Continue Most Recent agy Session", action_id: None, fallback_shortcut: "", command: PaletteCommand::ContinueAgyLatest },
+];
+
+pub struct AgentLauncherItem {
+    pub title: &'static str,
+    pub agent: AgentKind,
+    pub badge: &'static str,
+    pub command: PaletteCommand,
+}
+
+pub const AGENT_ITEMS: &[AgentLauncherItem] = &[
+    AgentLauncherItem { title: "agy (New Session)", agent: AgentKind::Agy, badge: "agy", command: PaletteCommand::LaunchAgent(AgentKind::Agy) },
+    AgentLauncherItem { title: "agy (Continue Latest)", agent: AgentKind::Agy, badge: "agy --continue", command: PaletteCommand::ContinueAgyLatest },
+    AgentLauncherItem { title: "agy (Resume Session…)", agent: AgentKind::Agy, badge: "⌘⇧G", command: PaletteCommand::ResumeAgyPicker },
+    AgentLauncherItem { title: "Claude Code", agent: AgentKind::Claude, badge: "claude", command: PaletteCommand::LaunchAgent(AgentKind::Claude) },
+    AgentLauncherItem { title: "Claude Code (Continue)", agent: AgentKind::Claude, badge: "claude -c", command: PaletteCommand::LaunchAgentContinue(AgentKind::Claude) },
+    AgentLauncherItem { title: "Codex", agent: AgentKind::Codex, badge: "codex", command: PaletteCommand::LaunchAgent(AgentKind::Codex) },
+    AgentLauncherItem { title: "OpenCode", agent: AgentKind::Opencode, badge: "opencode", command: PaletteCommand::LaunchAgent(AgentKind::Opencode) },
+    AgentLauncherItem { title: "Gemini CLI", agent: AgentKind::Gemini, badge: "gemini", command: PaletteCommand::LaunchAgent(AgentKind::Gemini) },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    Appearance,
+    FontCursor,
+    ShellInput,
+    Agents,
+    Widgets,
+    QuickTerminal,
+    Shortcuts,
+}
+
+#[derive(Debug, Clone)]
+pub enum OverlayMode {
+    CommandPalette { query: String, selected: usize },
+    AgentLauncher { target: LaunchTarget, selected: usize },
+    AgyResume { query: String, split: bool, selected: usize },
+    PasteHistory { query: String, selected: usize },
+    Snippets { query: String, selected: usize },
+    InstantReplay {
+        frames: Vec<Vec<String>>,
+        index: usize,
+    },
+    RenameTab { input: String },
+    EmbedImage { input: String },
+    Settings(SettingsTab),
+    HookConsent { targets: Vec<HookTarget> },
+}
+
+/// Simple case-insensitive fuzzy/subsequence match for command palette filtering.
+pub fn fuzzy_matches(query: &str, candidate: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let cand_lower = candidate.to_ascii_lowercase();
+    let mut chars = cand_lower.chars().peekable();
+    for q in query.to_ascii_lowercase().chars() {
+        let mut found = false;
+        for c in chars.by_ref() {
+            if c == q {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn filter_commands(query: &str) -> Vec<&'static PaletteItem> {
+    COMMAND_ITEMS
+        .iter()
+        .filter(|item| fuzzy_matches(query, item.title))
+        .collect()
+}

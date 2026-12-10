@@ -1,0 +1,12 @@
+[package]
+name = "delphin-macos"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSApplication", "NSAppearance", "NSDockTile", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSView", "NSVisualEffectView", "NSWindow"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSString", "NSURL"] }
+objc2-user-notifications = { workspace = true, features = ["std", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter", "block2"] }
+smol.workspace = true

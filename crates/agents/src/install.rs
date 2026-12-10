@@ -1,0 +1,393 @@
+//! Idempotent, backup-first hook installers for Claude Code, Codex, OpenCode, and agy.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use delphin_ipc::AgentKind;
+use serde_json::{Map, Value, json};
+
+const DELPHIN_MARKER: &str = "delphin-notify";
+
+#[derive(Debug, Clone)]
+pub struct HookTarget {
+    pub agent: AgentKind,
+    pub config_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentInstallStatus {
+    pub agent: AgentKind,
+    pub installed: bool,
+    pub hooks_installed: bool,
+    pub config_path: PathBuf,
+}
+
+pub fn resolve_notify_bin() -> String {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(DELPHIN_MARKER);
+        if sibling.is_file() {
+            let s = sibling.to_string_lossy();
+            if s.contains(' ') {
+                return format!("\"{s}\"");
+            }
+            return s.into_owned();
+        }
+    }
+    DELPHIN_MARKER.to_string()
+}
+
+pub fn is_agent_installed(home: &Path, agent: AgentKind) -> bool {
+    match agent {
+        AgentKind::Claude => home.join(".claude").exists() || command_exists("claude"),
+        AgentKind::Codex => home.join(".codex").exists() || command_exists("codex"),
+        AgentKind::Opencode => {
+            home.join(".config").join("opencode").exists() || command_exists("opencode")
+        }
+        AgentKind::Agy => {
+            home.join(".gemini").join("antigravity-cli").exists()
+                || home.join(".gemini").join("antigravity").exists()
+                || command_exists("agy")
+        }
+        AgentKind::Gemini => home.join(".gemini").join("settings.json").exists() || command_exists("gemini"),
+    }
+}
+
+pub fn inspect_agent_statuses(home: &Path) -> Vec<AgentInstallStatus> {
+    let specs = [
+        (AgentKind::Agy, home.join(".gemini").join("config").join("hooks.json")),
+        (AgentKind::Claude, home.join(".claude").join("settings.json")),
+        (AgentKind::Codex, home.join(".codex").join("config.toml")),
+        (
+            AgentKind::Opencode,
+            home.join(".config").join("opencode").join("plugin").join("delphin.ts"),
+        ),
+        (AgentKind::Gemini, home.join(".gemini").join("settings.json")),
+    ];
+    specs
+        .into_iter()
+        .map(|(agent, config_path)| {
+            let installed = is_agent_installed(home, agent);
+            let hooks_installed = config_path
+                .exists()
+                .then(|| std::fs::read_to_string(&config_path).ok())
+                .flatten()
+                .is_some_and(|raw| raw.contains(DELPHIN_MARKER));
+            AgentInstallStatus {
+                agent,
+                installed,
+                hooks_installed,
+                config_path,
+            }
+        })
+        .collect()
+}
+
+/// Detect which agents appear to be installed on this machine and return the config files Delphin will edit.
+pub fn detect_installed_targets(home: &Path) -> Vec<HookTarget> {
+    let mut targets = Vec::new();
+    let claude_dir = home.join(".claude");
+    if claude_dir.exists() || command_exists("claude") {
+        targets.push(HookTarget {
+            agent: AgentKind::Claude,
+            config_path: claude_dir.join("settings.json"),
+        });
+    }
+    let codex_dir = home.join(".codex");
+    if codex_dir.exists() || command_exists("codex") {
+        targets.push(HookTarget {
+            agent: AgentKind::Codex,
+            config_path: codex_dir.join("config.toml"),
+        });
+    }
+    let opencode_dir = home.join(".config").join("opencode");
+    if opencode_dir.exists() || command_exists("opencode") {
+        targets.push(HookTarget {
+            agent: AgentKind::Opencode,
+            config_path: opencode_dir.join("plugin").join("delphin.ts"),
+        });
+    }
+    let gemini_cfg_dir = home.join(".gemini").join("config");
+    if is_agent_installed(home, AgentKind::Agy) || gemini_cfg_dir.exists() {
+        targets.push(HookTarget {
+            agent: AgentKind::Agy,
+            config_path: gemini_cfg_dir.join("hooks.json"),
+        });
+    }
+    if is_agent_installed(home, AgentKind::Gemini) {
+        targets.push(HookTarget {
+            agent: AgentKind::Gemini,
+            config_path: home.join(".gemini").join("settings.json"),
+        });
+    }
+    targets
+}
+
+fn command_exists(bin: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
+    })
+}
+
+/// Install hooks for all detected agents (idempotent; creates `*.delphin-bak` before first edit).
+pub fn install_all(home: &Path) -> Result<Vec<PathBuf>> {
+    let mut edited = Vec::new();
+    for target in detect_installed_targets(home) {
+        install_target(&target)?;
+        edited.push(target.config_path);
+    }
+    Ok(edited)
+}
+
+/// Remove Delphin-tagged hook entries from all agent config files.
+pub fn remove_all(home: &Path) -> Result<Vec<PathBuf>> {
+    let mut edited = Vec::new();
+    for target in detect_installed_targets(home) {
+        if target.config_path.exists() {
+            remove_target(&target)?;
+            edited.push(target.config_path);
+        }
+    }
+    Ok(edited)
+}
+
+pub fn install_target(target: &HookTarget) -> Result<()> {
+    backup_once(&target.config_path)?;
+    match target.agent {
+        AgentKind::Claude => install_claude(&target.config_path),
+        AgentKind::Codex => install_codex(&target.config_path),
+        AgentKind::Opencode => install_opencode(&target.config_path),
+        AgentKind::Agy => install_agy(&target.config_path),
+        AgentKind::Gemini => install_gemini(&target.config_path),
+    }
+}
+
+pub fn remove_target(target: &HookTarget) -> Result<()> {
+    match target.agent {
+        AgentKind::Claude => remove_json_hooks(&target.config_path),
+        AgentKind::Codex => remove_codex(&target.config_path),
+        AgentKind::Opencode => {
+            if target.config_path.exists() {
+                std::fs::remove_file(&target.config_path)?;
+            }
+            Ok(())
+        }
+        AgentKind::Agy | AgentKind::Gemini => remove_json_hooks(&target.config_path),
+    }
+}
+
+fn backup_once(path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut bak = path.as_os_str().to_os_string();
+    bak.push(".delphin-bak");
+    let bak_path = PathBuf::from(bak);
+    if !bak_path.exists() {
+        std::fs::copy(path, &bak_path)
+            .with_context(|| format!("backing up {}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn read_json_or_empty(path: &Path) -> Result<Value> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) if !raw.trim().is_empty() => {
+            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
+        }
+        _ => Ok(Value::Object(Map::new())),
+    }
+}
+
+fn write_json(path: &Path, val: &Value) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(val)? + "\n")?;
+    Ok(())
+}
+
+fn install_claude(path: &Path) -> Result<()> {
+    let mut root = read_json_or_empty(path)?;
+    let hooks = root
+        .as_object_mut()
+        .context("Claude settings.json must be an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("hooks must be an object")?;
+    let bin = resolve_notify_bin();
+
+    for (event_name, arg) in [
+        ("SessionStart", "session_start"),
+        ("UserPromptSubmit", "working"),
+        ("PreToolUse", "working"),
+        ("PostToolUse", "working"),
+        ("Notification", "needs_input"),
+        ("PermissionRequest", "needs_input"),
+        ("Stop", "done"),
+        ("SessionEnd", "session_end"),
+    ] {
+        let cmd = format!("{bin} claude {arg}");
+        let marker_cmd = format!("claude {arg}");
+        let arr = hooks
+            .entry(event_name)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("hook event list must be an array")?;
+        let already = arr
+            .iter()
+            .any(|entry| {
+                let s = entry.to_string();
+                s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
+            });
+        if !already {
+            arr.push(json!({
+                "matcher": "",
+                "hooks": [{ "type": "command", "command": cmd }]
+            }));
+        }
+    }
+    write_json(path, &root)
+}
+
+fn install_agy(path: &Path) -> Result<()> {
+    let mut root = read_json_or_empty(path)?;
+    let hooks = root
+        .as_object_mut()
+        .context("agy hooks.json must be an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("hooks must be an object")?;
+    let bin = resolve_notify_bin();
+
+    for (event_name, arg) in [
+        ("PreToolUse", "working"),
+        ("PostToolUse", "working"),
+        ("Notification", "needs_input"),
+        ("Stop", "done"),
+    ] {
+        let cmd = format!("{bin} agy {arg}");
+        let marker_cmd = format!("agy {arg}");
+        let arr = hooks
+            .entry(event_name)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("hook event list must be an array")?;
+        let already = arr.iter().any(|entry| {
+            let s = entry.to_string();
+            s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
+        });
+        if !already {
+            arr.push(json!({
+                "type": "command",
+                "command": cmd
+            }));
+        }
+    }
+    write_json(path, &root)
+}
+
+fn install_gemini(path: &Path) -> Result<()> {
+    let mut root = read_json_or_empty(path)?;
+    let hooks = root
+        .as_object_mut()
+        .context("Gemini settings.json must be an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("hooks must be an object")?;
+    let bin = resolve_notify_bin();
+
+    for (event_name, arg) in [
+        ("BeforeAgent", "working"),
+        ("PreToolUse", "working"),
+        ("PostToolUse", "working"),
+        ("Notification", "needs_input"),
+        ("AfterAgent", "done"),
+    ] {
+        let cmd = format!("{bin} gemini {arg}");
+        let marker_cmd = format!("gemini {arg}");
+        let arr = hooks
+            .entry(event_name)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("hook event list must be an array")?;
+        let already = arr.iter().any(|entry| {
+            let s = entry.to_string();
+            s.contains(DELPHIN_MARKER) && s.contains(&marker_cmd)
+        });
+        if !already {
+            arr.push(json!({
+                "matcher": "",
+                "hooks": [{ "type": "command", "command": cmd }]
+            }));
+        }
+    }
+    write_json(path, &root)
+}
+
+fn remove_json_hooks(path: &Path) -> Result<()> {
+    let mut root = read_json_or_empty(path)?;
+    if let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        for (_k, v) in hooks.iter_mut() {
+            if let Some(arr) = v.as_array_mut() {
+                arr.retain(|entry| !entry.to_string().contains(DELPHIN_MARKER));
+            }
+        }
+    }
+    write_json(path, &root)
+}
+
+fn install_codex(path: &Path) -> Result<()> {
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = raw.parse().unwrap_or_default();
+    let mut arr = toml_edit::Array::new();
+    arr.push(DELPHIN_MARKER);
+    arr.push("codex");
+    doc["notify"] = toml_edit::value(arr);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, doc.to_string())?;
+    Ok(())
+}
+
+fn remove_codex(path: &Path) -> Result<()> {
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = raw.parse().unwrap_or_default();
+    if let Some(item) = doc.get("notify")
+        && item.to_string().contains(DELPHIN_MARKER)
+    {
+        doc.remove("notify");
+    }
+    std::fs::write(path, doc.to_string())?;
+    Ok(())
+}
+
+fn install_opencode(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    const PLUGIN_TS: &str = r#"// Auto-installed by Delphin terminal (delphin-notify)
+import { spawn } from "child_process";
+
+function send(event: string, payload: unknown) {
+  if (!process.env.DELPHIN_SOCK) return;
+  const child = spawn("delphin-notify", ["opencode", event], { stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.end(JSON.stringify(payload ?? {}));
+}
+
+export const DelphinPlugin = async () => ({
+  event: async ({ event }: { event: { type: string; properties?: unknown } }) => {
+    if (event.type === "session.idle" || event.type === "permission.asked" || event.type === "message.updated") {
+      send(event.type, event.properties);
+    }
+  },
+});
+"#;
+    std::fs::write(path, PLUGIN_TS)?;
+    Ok(())
+}

@@ -1,0 +1,17 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Local knowledge graphs & notes
+graphify-out/
+vault/
+
+# Editor scratch files
+*.swp
+*.swo
+*~

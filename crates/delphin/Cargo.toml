@@ -1,0 +1,24 @@
+[package]
+name = "delphin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+delphin-agents = { path = "../agents" }
+delphin-config = { path = "../config" }
+delphin-ipc = { path = "../ipc" }
+delphin-macos = { path = "../macos" }
+delphin-term = { path = "../term" }
+gpui.workspace = true
+gpui_platform.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smol.workspace = true
+uuid.workspace = true
+
+[package.metadata.bundle]
+name = "Delphin"
+identifier = "dev.delphin.app"
+osx_minimum_system_version = "13.0"
+osx_info_plist_exts = ["bundle/Info.plist"]

@@ -1,0 +1,437 @@
+//! Delphin TOML configuration schema and defaults.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    pub shell: String,
+    pub theme: String,
+    pub theme_light: String,
+    pub font: FontConfig,
+    pub cursor: CursorConfig,
+    pub window: WindowConfig,
+    pub scrollback: usize,
+    pub option_as_meta: OptionAsMetaConfig,
+    pub quick_terminal: QuickTerminalConfig,
+    pub agents: AgentsConfig,
+    #[serde(default = "default_widgets")]
+    pub widget: Vec<WidgetConfig>,
+    #[serde(default)]
+    pub trigger: Vec<TriggerConfig>,
+    #[serde(default)]
+    pub keybind: Vec<KeybindConfig>,
+    #[serde(default = "default_snippets")]
+    pub snippet: Vec<SnippetConfig>,
+    #[serde(default = "default_danger_patterns")]
+    pub danger_patterns: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let shell = if Path::new("/opt/homebrew/bin/fish").exists() {
+            "/opt/homebrew/bin/fish".to_string()
+        } else {
+            std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
+        };
+        Self {
+            shell,
+            theme: "catppuccin-mocha".to_string(),
+            theme_light: "catppuccin-latte".to_string(),
+            font: FontConfig::default(),
+            cursor: CursorConfig::default(),
+            window: WindowConfig::default(),
+            scrollback: 4_000,
+            option_as_meta: OptionAsMetaConfig::Left,
+            quick_terminal: QuickTerminalConfig::default(),
+            agents: AgentsConfig::default(),
+            widget: default_widgets(),
+            trigger: Vec::new(),
+            keybind: Vec::new(),
+            snippet: default_snippets(),
+            danger_patterns: default_danger_patterns(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FontConfig {
+    pub family: String,
+    pub size: f32,
+    pub line_height: f32,
+    pub ligatures: bool,
+}
+
+impl Default for FontConfig {
+    fn default() -> Self {
+        Self {
+            family: "Menlo".to_string(),
+            size: 14.0,
+            line_height: 1.25,
+            ligatures: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorStyle {
+    Block,
+    #[default]
+    Beam,
+    Underline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CursorConfig {
+    pub style: CursorStyle,
+    pub blink: bool,
+}
+
+impl Default for CursorConfig {
+    fn default() -> Self {
+        Self {
+            style: CursorStyle::Beam,
+            blink: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearanceMode {
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BadgeMode {
+    #[default]
+    Off,
+    Folder,
+    App,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WindowConfig {
+    pub appearance: AppearanceMode,
+    pub opacity: f32,
+    pub blur: bool,
+    pub padding: f32,
+    pub titlebar: String,
+    pub badge: BadgeMode,
+    pub badge_text: String,
+    pub restore_session: bool,
+    pub inline_images: bool,
+    pub background_image: Option<String>,
+    pub background_image_opacity: f32,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            appearance: AppearanceMode::Auto,
+            opacity: 0.92,
+            blur: true,
+            padding: 10.0,
+            titlebar: "transparent".to_string(),
+            badge: BadgeMode::Off,
+            badge_text: String::new(),
+            restore_session: true,
+            inline_images: true,
+            background_image: None,
+            background_image_opacity: 0.22,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionAsMetaConfig {
+    #[default]
+    Left,
+    Both,
+    None,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct QuickTerminalConfig {
+    pub hotkey: String,
+    pub position: String,
+    pub height: f32,
+}
+
+impl Default for QuickTerminalConfig {
+    fn default() -> Self {
+        Self {
+            hotkey: "alt-d".to_string(),
+            position: "top".to_string(),
+            height: 0.4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HooksConsent {
+    Ask,
+    Accepted,
+    Declined,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct AgentsConfig {
+    pub notify_on: Vec<String>,
+    pub notify_only_when_unfocused: bool,
+    pub long_command_seconds: u64,
+    pub hooks_consent: HooksConsent,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            notify_on: vec!["needs_input".to_string(), "done".to_string()],
+            notify_only_when_unfocused: true,
+            long_command_seconds: 15,
+            hooks_consent: HooksConsent::Ask,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetKind {
+    #[default]
+    AgyTokens,
+    Cpu,
+    Memory,
+    Git,
+    Clock,
+    Command,
+}
+
+impl WidgetKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AgyTokens => "agy_tokens",
+            Self::Cpu => "cpu",
+            Self::Memory => "memory",
+            Self::Git => "git",
+            Self::Clock => "clock",
+            Self::Command => "command",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetLocation {
+    #[default]
+    Statusbar,
+    Sidebar,
+    Both,
+}
+
+impl WidgetLocation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Statusbar => "statusbar",
+            Self::Sidebar => "sidebar",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn in_statusbar(self) -> bool {
+        matches!(self, Self::Statusbar | Self::Both)
+    }
+
+    pub fn in_sidebar(self) -> bool {
+        matches!(self, Self::Sidebar | Self::Both)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct WidgetConfig {
+    pub id: String,
+    pub kind: WidgetKind,
+    pub label: String,
+    pub command: Option<String>,
+    pub interval_secs: u64,
+    pub location: WidgetLocation,
+    pub color: Option<String>,
+    pub enabled: bool,
+}
+
+impl Default for WidgetConfig {
+    fn default() -> Self {
+        Self {
+            id: "custom".to_string(),
+            kind: WidgetKind::Command,
+            label: "Custom".to_string(),
+            command: None,
+            interval_secs: 10,
+            location: WidgetLocation::Statusbar,
+            color: None,
+            enabled: true,
+        }
+    }
+}
+
+pub fn default_widgets() -> Vec<WidgetConfig> {
+    vec![
+        WidgetConfig {
+            id: "agy_tokens".into(),
+            kind: WidgetKind::AgyTokens,
+            label: "agy Tokens".into(),
+            command: None,
+            interval_secs: 1,
+            location: WidgetLocation::Both,
+            color: None,
+            enabled: true,
+        },
+        WidgetConfig {
+            id: "cpu".into(),
+            kind: WidgetKind::Cpu,
+            label: "CPU".into(),
+            command: None,
+            interval_secs: 2,
+            location: WidgetLocation::Both,
+            color: None,
+            enabled: true,
+        },
+        WidgetConfig {
+            id: "memory".into(),
+            kind: WidgetKind::Memory,
+            label: "Memory".into(),
+            command: None,
+            interval_secs: 2,
+            location: WidgetLocation::Both,
+            color: None,
+            enabled: true,
+        },
+        WidgetConfig {
+            id: "git".into(),
+            kind: WidgetKind::Git,
+            label: "Git Branch".into(),
+            command: None,
+            interval_secs: 2,
+            location: WidgetLocation::Statusbar,
+            color: None,
+            enabled: true,
+        },
+        WidgetConfig {
+            id: "clock".into(),
+            kind: WidgetKind::Clock,
+            label: "Clock".into(),
+            command: None,
+            interval_secs: 5,
+            location: WidgetLocation::Statusbar,
+            color: None,
+            enabled: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct TriggerConfig {
+    pub pattern: String,
+    pub title: String,
+    pub enabled: bool,
+}
+
+impl Default for TriggerConfig {
+    fn default() -> Self {
+        Self {
+            pattern: String::new(),
+            title: "Trigger matched".to_string(),
+            enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct KeybindConfig {
+    pub keys: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SnippetConfig {
+    pub name: String,
+    pub command: String,
+    pub description: String,
+}
+
+fn default_snippets() -> Vec<SnippetConfig> {
+    vec![
+        SnippetConfig {
+            name: "Git Status & Short Log".to_string(),
+            command: "git status -sb && git log -n 5 --oneline".to_string(),
+            description: "Quick repo state overview".to_string(),
+        },
+        SnippetConfig {
+            name: "Listening Ports".to_string(),
+            command: "lsof -iTCP -sTCP:LISTEN -n -P".to_string(),
+            description: "Show local TCP servers".to_string(),
+        },
+        SnippetConfig {
+            name: "agy Review Changes".to_string(),
+            command: "agy \"Review my uncommitted git diff and flag any bugs\"".to_string(),
+            description: "Ask agy to review git diff".to_string(),
+        },
+    ]
+}
+
+fn default_danger_patterns() -> Vec<String> {
+    vec![
+        "root@".to_string(),
+        "prod".to_string(),
+        "production".to_string(),
+    ]
+}
+
+pub fn default_config_dir() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("delphin");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".config").join("delphin")
+}
+
+pub fn default_config_path() -> PathBuf {
+    default_config_dir().join("config.toml")
+}
+
+/// Load config from `path`. On parse error, returns `(Config::default(), Some(error))` so Delphin
+/// never crashes on a typo in `config.toml` and can show an error toast instead.
+pub fn load_config(path: &Path) -> (Config, Option<String>) {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
+        Err(e) => return (Config::default(), Some(format!("Failed to read config: {e}"))),
+    };
+    parse_config_str(&raw)
+}
+
+pub fn parse_config_str(raw: &str) -> (Config, Option<String>) {
+    match toml::from_str::<Config>(raw) {
+        Ok(cfg) => (cfg, None),
+        Err(e) => (Config::default(), Some(format!("Invalid config.toml: {e}"))),
+    }
+}
