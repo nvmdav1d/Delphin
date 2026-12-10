@@ -10,6 +10,7 @@
 # Local knowledge graphs & notes
 graphify-out/
 vault/
+.agent/skills
 
 # Editor scratch files
 *.swp
