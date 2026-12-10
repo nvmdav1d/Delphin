@@ -11,6 +11,7 @@
 graphify-out/
 vault/
 .agent/skills
+.agents/
 
 # Editor scratch files
 *.swp
