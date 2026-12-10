@@ -3400,7 +3400,7 @@ impl Workspace {
         spinner_tick: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let border = fg.opacity(0.12);
+        let border = fg.opacity(0.08);
         let (cwd_display, pane_count) = self
             .tabs
             .get(self.active_tab)
@@ -3592,11 +3592,11 @@ impl Workspace {
                         .bg(if self.sidebar_open
                             && self.focused_widget.as_deref() == Some(w.id.as_str())
                         {
-                            accent.opacity(0.22)
+                            accent.opacity(0.16)
                         } else {
-                            fg.opacity(0.05)
+                            fg.opacity(0.03)
                         })
-                        .hover(|s| s.bg(fg.opacity(0.14)))
+                        .hover(|s| s.bg(fg.opacity(0.10)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.open_widget_from_statusbar(w_id_click.clone(), window, cx);
@@ -3635,7 +3635,7 @@ impl Workspace {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_color(accent.opacity(0.9))
+                    .text_color(fg.opacity(0.65))
                     .child(left_label),
             )
             .child(right_widgets)
@@ -4836,7 +4836,6 @@ impl Workspace {
         accent: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let border = fg.opacity(0.14);
         let muted = fg.opacity(0.58);
 
         let stat_box = |label: &'static str, value: String, color: Hsla| {
@@ -5122,8 +5121,7 @@ impl Workspace {
         div()
             .p_3()
             .border_b_1()
-            .border_color(border)
-            .bg(accent.opacity(0.06))
+            .border_color(fg.opacity(0.08))
             .flex()
             .flex_col()
             .gap_2()
@@ -5135,9 +5133,9 @@ impl Workspace {
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(accent)
-                            .child(format!("{} INSPECTOR", w.label.to_uppercase())),
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(fg.opacity(0.46))
+                            .child(w.label.to_uppercase()),
                     )
                     .child(
                         div()
@@ -5168,7 +5166,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let st = self.search.as_ref()?;
-        let border = fg.opacity(0.18);
         let count_text = if st.query.is_empty() {
             String::new()
         } else if st.matches.is_empty() {
@@ -5188,9 +5185,9 @@ impl Workspace {
                 .px_2p5()
                 .py_1p5()
                 .rounded_lg()
-                .bg(bg.opacity(0.97))
+                .bg(bg.opacity(0.98))
                 .border_1()
-                .border_color(accent.opacity(0.5))
+                .border_color(fg.opacity(0.12))
                 .shadow_md()
                 .flex()
                 .items_center()
@@ -5220,11 +5217,11 @@ impl Workspace {
                 .child(
                     div()
                         .id("search-prev")
-                        .px_1()
+                        .px_1p5()
+                        .py_0p5()
                         .rounded_sm()
                         .cursor_pointer()
-                        .border_1()
-                        .border_color(border)
+                        .bg(fg.opacity(0.05))
                         .hover(|s| s.bg(fg.opacity(0.14)))
                         .child("▲")
                         .on_click(cx.listener(|ws, _, _, cx| ws.step_search(-1, cx))),
@@ -5232,11 +5229,11 @@ impl Workspace {
                 .child(
                     div()
                         .id("search-next")
-                        .px_1()
+                        .px_1p5()
+                        .py_0p5()
                         .rounded_sm()
                         .cursor_pointer()
-                        .border_1()
-                        .border_color(border)
+                        .bg(fg.opacity(0.05))
                         .hover(|s| s.bg(fg.opacity(0.14)))
                         .child("▼")
                         .on_click(cx.listener(|ws, _, _, cx| ws.step_search(1, cx))),
