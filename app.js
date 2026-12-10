@@ -53,9 +53,9 @@ const state = {
       dot: "dot-green",
       lines: [
         `<span class="dp-c-blue">~</span> <span class="dp-c-muted">❯</span> footprint $(pgrep -n delphin) | head -n 5`,
-        `delphin [arm64, 64-bit]: <span class="dp-c-teal">Physical Footprint: 116 MB</span>`,
-        `  Malloc Small (Rust heap):   <span class="dp-c-green">24.0 MB</span>`,
-        `  IOSurface + Metal Atlas:    <span class="dp-c-muted">79.2 MB</span>`,
+        `delphin [arm64, 64-bit]: <span class="dp-c-teal">Physical Footprint: ~152 MB</span>`,
+        `  Malloc Small (Rust heap):   <span class="dp-c-green">27.0 MB</span>`,
+        `  IOSurface + Metal Atlas:    <span class="dp-c-muted">~107 MB</span>`,
         `  Idle CPU (damage-driven):   <span class="dp-c-green">0.0%</span>`,
       ],
     },
@@ -388,8 +388,8 @@ function runCommand(raw) {
     );
   } else if (lower === "footprint") {
     tab.lines.push(
-      `delphin [arm64]: <span class="dp-c-teal">116 MB</span> physical footprint (1 tab) · <span class="dp-c-teal">128 MB</span> (7 tabs)`,
-      `  Rust Heap: <span class="dp-c-green">24 MB</span> · Metal GPU: <span class="dp-c-muted">~79 MB</span> · App Bundle: <span class="dp-c-green">7.9 MB</span>`
+      `delphin [arm64]: <span class="dp-c-teal">~152 MB</span> physical footprint · <span class="dp-c-teal">~116 MB</span> RSS`,
+      `  Rust Heap: <span class="dp-c-green">27 MB</span> · Metal GPU: <span class="dp-c-muted">~107 MB</span> · App Bundle: <span class="dp-c-green">9.9 MB</span>`
     );
   } else if (lower === "theme") {
     cycleTheme();
@@ -531,18 +531,18 @@ document.getElementById("delphin-app")?.addEventListener("keydown", (e) => {
 const BENCHMARKS = {
   bundle: {
     caption:
-      "Delphin is a tiny 7.9 MB download (24.5× smaller than iTerm2), so it downloads and opens in seconds.",
+      "Delphin is a tiny 9.9 MB download (19.6× smaller than iTerm2), so it downloads and opens in seconds.",
     items: [
-      { label: "Delphin (Native Mac App)", value: "7.9 MB", pct: 4.1, delphin: true },
+      { label: "Delphin (Native Mac App)", value: "9.9 MB", pct: 5.1, delphin: true },
       { label: "macOS Terminal.app (Built-in)", value: "3.5 MB", pct: 2.0, delphin: false },
       { label: "iTerm2", value: "194 MB", pct: 100, delphin: false },
     ],
   },
   footprint: {
     caption:
-      "Measured on Apple M3 (macOS 27.2.1): 116 MB total memory footprint, leaving plenty of RAM free for builds and AI assistants.",
+      "Measured on Apple M3 (macOS 27.2.1): ~152 MB physical footprint (~116 MB RSS), leaving plenty of RAM free for builds and AI assistants.",
     items: [
-      { label: "Delphin (1 tab)", value: "116 MB", pct: 38, delphin: true },
+      { label: "Delphin (RSS / Footprint)", value: "116–152 MB", pct: 43, delphin: true },
       { label: "macOS Terminal.app (1 tab)", value: "123 MB", pct: 41, delphin: false },
       { label: "iTerm2 (typical)", value: "150–300 MB", pct: 76, delphin: false },
       { label: "Electron-based Terminals", value: "350–700+ MB", pct: 100, delphin: false },
@@ -550,10 +550,10 @@ const BENCHMARKS = {
   },
   tabs: {
     caption:
-      "Opening 7 live tabs adds only 12 MB total (+2 MB per extra tab), so multi-project work stays fast.",
+      "Shared prepaint scratch buffers and 27 MB Rust heap keep multi-tab and multi-project work fast.",
     items: [
-      { label: "Delphin (1 tab)", value: "116 MB", pct: 45, delphin: true },
-      { label: "Delphin (7 open tabs)", value: "128 MB (+2 MB/tab)", pct: 50, delphin: true },
+      { label: "Delphin (RSS)", value: "~116 MB", pct: 45, delphin: true },
+      { label: "Delphin (Physical Footprint)", value: "~152 MB", pct: 58, delphin: true },
       { label: "iTerm2 (multi-tab)", value: "~250+ MB", pct: 100, delphin: false },
     ],
   },
