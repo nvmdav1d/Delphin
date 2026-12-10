@@ -61,7 +61,7 @@ pub fn inspect_agent_statuses(home: &Path) -> Vec<AgentInstallStatus> {
         (AgentKind::Codex, home.join(".codex").join("config.toml")),
         (
             AgentKind::Opencode,
-            home.join(".config").join("opencode").join("plugin").join("delphin.ts"),
+            home.join(".config").join("opencode").join("plugins").join("delphin.ts"),
         ),
         (AgentKind::Gemini, home.join(".gemini").join("settings.json")),
     ];
@@ -105,7 +105,7 @@ pub fn detect_installed_targets(home: &Path) -> Vec<HookTarget> {
     if opencode_dir.exists() || command_exists("opencode") {
         targets.push(HookTarget {
             agent: AgentKind::Opencode,
-            config_path: opencode_dir.join("plugin").join("delphin.ts"),
+            config_path: opencode_dir.join("plugins").join("delphin.ts"),
         });
     }
     let gemini_cfg_dir = home.join(".gemini").join("config");
@@ -170,6 +170,16 @@ pub fn remove_target(target: &HookTarget) -> Result<()> {
         AgentKind::Opencode => {
             if target.config_path.exists() {
                 std::fs::remove_file(&target.config_path)?;
+            }
+            // Also clean up legacy singular `plugin/delphin.ts` if present.
+            if let Some(legacy) = target
+                .config_path
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|opencode_dir| opencode_dir.join("plugin").join("delphin.ts"))
+                && legacy.exists()
+            {
+                let _ = std::fs::remove_file(&legacy);
             }
             Ok(())
         }
@@ -371,23 +381,85 @@ fn install_opencode(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    const PLUGIN_TS: &str = r#"// Auto-installed by Delphin terminal (delphin-notify)
-import { spawn } from "child_process";
-
-function send(event: string, payload: unknown) {
-  if (!process.env.DELPHIN_SOCK) return;
-  const child = spawn("delphin-notify", ["opencode", event], { stdio: ["pipe", "ignore", "ignore"] });
-  child.stdin.end(JSON.stringify(payload ?? {}));
-}
-
-export const DelphinPlugin = async () => ({
-  event: async ({ event }: { event: { type: string; properties?: unknown } }) => {
-    if (event.type === "session.idle" || event.type === "permission.asked" || event.type === "message.updated") {
-      send(event.type, event.properties);
+    // Remove legacy singular `plugin/delphin.ts` if Delphin previously wrote it there.
+    if let Some(legacy) = path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|opencode_dir| opencode_dir.join("plugin").join("delphin.ts"))
+        && legacy != path
+        && legacy.exists()
+        && std::fs::read_to_string(&legacy).is_ok_and(|s| s.contains(DELPHIN_MARKER))
+    {
+        let _ = std::fs::remove_file(&legacy);
     }
-  },
-});
-"#;
-    std::fs::write(path, PLUGIN_TS)?;
+
+    let raw_bin = resolve_notify_bin();
+    let unquoted_bin = raw_bin.trim_matches('"');
+    let bin_json = serde_json::to_string(unquoted_bin).unwrap_or_else(|_| "\"delphin-notify\"".into());
+
+    let plugin_ts = format!(
+        r#"// Auto-installed by Delphin terminal (delphin-notify)
+import {{ spawn }} from "node:child_process";
+
+const NOTIFY_BIN = {bin_json};
+
+function send(event: string, payload: Record<string, unknown>) {{
+  if (!process.env.DELPHIN_SOCK) return;
+  try {{
+    const child = spawn(NOTIFY_BIN, ["opencode", event], {{
+      stdio: ["pipe", "ignore", "ignore"],
+    }});
+    child.on("error", () => {{
+      if (NOTIFY_BIN !== "delphin-notify") {{
+        try {{
+          const fallback = spawn("delphin-notify", ["opencode", event], {{
+            stdio: ["pipe", "ignore", "ignore"],
+          }});
+          fallback.on("error", () => {{}});
+          fallback.stdin?.on("error", () => {{}});
+          fallback.stdin?.end(JSON.stringify(payload));
+        }} catch {{}}
+      }}
+    }});
+    child.stdin?.on("error", () => {{}});
+    child.stdin?.end(JSON.stringify(payload));
+  }} catch {{}}
+}}
+
+export const DelphinPlugin = async ({{ directory, worktree }}: {{ directory?: string; worktree?: string }}) => {{
+  const baseCwd = directory || worktree;
+  return {{
+    event: async ({{ event }}: {{ event: {{ type: string; properties?: Record<string, unknown> }} }}) => {{
+      const props = (event.properties ?? {{}}) as Record<string, unknown>;
+      switch (event.type) {{
+        case "session.created":
+        case "session.idle":
+        case "session.error":
+        case "permission.asked":
+        case "permission.updated":
+        case "permission.replied":
+        case "message.updated":
+          send(event.type, {{ ...props, directory: props.directory ?? baseCwd }});
+          break;
+        case "session.status": {{
+          const statusType = (props.status as {{ type?: string }} | undefined)?.type;
+          const mapped = statusType === "idle" ? "session.idle" : "message.updated";
+          send(mapped, {{ ...props, directory: props.directory ?? baseCwd }});
+          break;
+        }}
+      }}
+    }},
+    "tool.execute.before": async (input: {{ tool?: string; sessionID?: string }}) => {{
+      send("working", {{
+        tool_name: input?.tool,
+        session_id: input?.sessionID,
+        directory: baseCwd,
+      }});
+    }},
+  }};
+}};
+"#
+    );
+    std::fs::write(path, plugin_ts)?;
     Ok(())
 }

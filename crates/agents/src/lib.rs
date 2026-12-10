@@ -103,6 +103,15 @@ mod tests {
         assert_eq!(opencode.agent, AgentKind::Opencode);
         assert_eq!(opencode.event, AgentHookEvent::NeedsInput);
 
+        let opencode_perm_upd = parse_hook_payload(
+            "opencode",
+            Some("permission.updated"),
+            Some(r#"{"sessionID":"oc2","directory":"/work"}"#),
+        )
+        .unwrap();
+        assert_eq!(opencode_perm_upd.agent, AgentKind::Opencode);
+        assert_eq!(opencode_perm_upd.event, AgentHookEvent::NeedsInput);
+
         let agy = parse_hook_payload(
             "agy",
             Some("PreToolUse"),

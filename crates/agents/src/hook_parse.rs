@@ -39,6 +39,7 @@ pub fn parse_hook_payload(
         &[
             "session_id",
             "sessionId",
+            "sessionID",
             "conversation_id",
             "conversationId",
             "thread-id",
@@ -82,8 +83,14 @@ fn map_event(agent: AgentKind, raw: &str) -> Option<AgentHookEvent> {
         },
         AgentKind::Opencode => match lower.as_str() {
             "session.idle" | "done" => Some(AgentHookEvent::Done),
-            "permission.asked" | "needs_input" => Some(AgentHookEvent::NeedsInput),
-            "message.updated" | "working" => Some(AgentHookEvent::Working),
+            "permission.asked" | "permission.updated" | "session.error" | "needs_input" => {
+                Some(AgentHookEvent::NeedsInput)
+            }
+            "message.updated"
+            | "permission.replied"
+            | "tool.execute.before"
+            | "tool.execute.after"
+            | "working" => Some(AgentHookEvent::Working),
             "session.created" | "session_start" => Some(AgentHookEvent::SessionStart),
             _ => None,
         },
