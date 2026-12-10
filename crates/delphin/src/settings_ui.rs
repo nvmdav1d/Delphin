@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 
 use delphin_agents::inspect_agent_statuses;
 use delphin_config::{
-    AppearanceMode, BadgeMode, Config, CursorStyle, OptionAsMetaConfig, THEME_FAMILIES,
-    WidgetConfig, WidgetKind, WidgetLocation, custom_theme_names, default_config_dir, load_theme,
+    AppearanceMode, BadgeMode, BarPosition, Config, CursorStyle, OptionAsMetaConfig,
+    SidebarPosition, THEME_FAMILIES, TabBarStyle, WidgetConfig, WidgetDisplayMode, WidgetKind,
+    WidgetLocation, custom_theme_names, default_config_dir, load_theme,
 };
 use delphin_term::parse_hex_color;
 use gpui::{AnyElement, Context, Hsla, div, prelude::*, px};
@@ -15,7 +16,7 @@ use gpui::{AnyElement, Context, Hsla, div, prelude::*, px};
 use crate::actions::{
     ACTION_SPECS, active_keys_for, format_display_shortcut, normalize_keybind_spec,
 };
-use crate::palette::SettingsTab;
+use crate::palette::{SettingsTab, WidgetDraft, WidgetDraftField};
 use crate::workspace::Workspace;
 
 const NAV_ITEMS: &[(SettingsTab, &str, &str)] = &[
@@ -23,7 +24,7 @@ const NAV_ITEMS: &[(SettingsTab, &str, &str)] = &[
     (SettingsTab::FontCursor, "Aa", "Font & Cursor"),
     (SettingsTab::ShellInput, ">_", "Shell & Input"),
     (SettingsTab::Agents, "✦", "Agents & agy"),
-    (SettingsTab::Widgets, "⊞", "Widgets"),
+    (SettingsTab::Widgets, "⊞", "Widgets & Panels"),
     (SettingsTab::QuickTerminal, "⬓", "Quick Terminal"),
     (SettingsTab::Shortcuts, "⌘", "Shortcuts"),
 ];
@@ -40,6 +41,7 @@ pub fn render_settings_panel(
     cfg: &Config,
     effective_dark: bool,
     recording_keybind: Option<&str>,
+    widget_draft: Option<&WidgetDraft>,
     colors: SettingsColors,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
@@ -131,7 +133,10 @@ pub fn render_settings_panel(
         SettingsTab::FontCursor => ("Font & Cursor", "Typography, ligatures, and cursor shape"),
         SettingsTab::ShellInput => ("Shell & Input", "Default login shell, Option key, and scrollback"),
         SettingsTab::Agents => ("Agents & agy", "Notifications, long commands, and hook integration"),
-        SettingsTab::Widgets => ("Widgets", "Toggle built-in hardware/agy widgets or add custom command widgets"),
+        SettingsTab::Widgets => (
+            "Widgets & Panels",
+            "Create live custom widgets, multi-line sidebar panels, or toggle built-ins",
+        ),
         SettingsTab::QuickTerminal => ("Quick Terminal", "Global drop-down hotkey and panel height"),
         SettingsTab::Shortcuts => (
             "Shortcuts",
@@ -144,7 +149,7 @@ pub fn render_settings_panel(
         SettingsTab::FontCursor => render_font_cursor(cfg, bg, fg, accent, cx),
         SettingsTab::ShellInput => render_shell_input(cfg, fg, accent, cx),
         SettingsTab::Agents => render_agents(cfg, fg, accent, cx),
-        SettingsTab::Widgets => render_widgets(cfg, fg, accent, cx),
+        SettingsTab::Widgets => render_widgets(cfg, widget_draft, fg, accent, cx),
         SettingsTab::QuickTerminal => render_quick_terminal(cfg, fg, accent, cx),
         SettingsTab::Shortcuts => render_shortcuts(cfg, recording_keybind, fg, accent, cx),
     };
@@ -834,6 +839,269 @@ fn render_appearance(
                 ),
             ],
         ))
+        .child({
+            let cur_accent = cfg.window.accent_color.as_deref();
+            let show_statusbar = cfg.window.show_statusbar;
+            let show_pane_headers = cfg.window.show_pane_headers;
+            let sidebar_w = cfg.window.sidebar_width.clamp(220.0, 440.0);
+            let inactive_dim = cfg.window.inactive_pane_dim.clamp(0.0, 0.40);
+            let tab_h = cfg.window.tab_bar_height;
+
+            const ACCENT_PRESETS: &[(&str, &str)] = &[
+                ("Blue", "#89b4fa"),
+                ("Mauve", "#cba6f7"),
+                ("Pink", "#f5c2e7"),
+                ("Red", "#f38ba8"),
+                ("Peach", "#fab387"),
+                ("Yellow", "#f9e2af"),
+                ("Green", "#a6e3a1"),
+                ("Teal", "#94e2d5"),
+            ];
+            let mut swatches = div().flex().items_center().gap_1p5().flex_wrap();
+            swatches = swatches.child(
+                div()
+                    .id("accent-reset-default")
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if cur_accent.is_none() {
+                        accent
+                    } else {
+                        fg.opacity(0.18)
+                    })
+                    .bg(if cur_accent.is_none() {
+                        accent.opacity(0.22)
+                    } else {
+                        fg.opacity(0.06)
+                    })
+                    .text_color(fg)
+                    .child("Theme")
+                    .on_click(cx.listener(|ws, _, _, cx| {
+                        ws.clear_accent_color(cx);
+                    })),
+            );
+            for &(name, hex_val) in ACCENT_PRESETS {
+                let selected = cur_accent.is_some_and(|c| c.eq_ignore_ascii_case(hex_val));
+                let col = parse_hex_color(hex_val).unwrap_or(accent);
+                swatches = swatches.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("accent-swatch-{name}")))
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(col)
+                        .border_2()
+                        .border_color(if selected { fg } else { gpui::transparent_black() })
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.update_config_setting(&["window", "accent_color"], hex_val.into(), cx);
+                        })),
+                );
+            }
+
+            let mut tab_density = div()
+                .flex()
+                .items_center()
+                .p(px(2.0))
+                .rounded_md()
+                .bg(fg.opacity(0.06))
+                .border_1()
+                .border_color(fg.opacity(0.14))
+                .gap_0p5();
+            for (lbl, h_val) in [("Compact", 32.0f64), ("Normal", 38.0), ("Roomy", 44.0)] {
+                let active = (tab_h as f64 - h_val).abs() < 2.5;
+                tab_density = tab_density.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("tab-h-{lbl}")))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_xs()
+                        .bg(if active {
+                            accent.opacity(0.28)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|s| s.bg(fg.opacity(0.12)))
+                        .text_color(if active { fg } else { fg.opacity(0.7) })
+                        .child(lbl)
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.update_config_setting(&["window", "tab_bar_height"], h_val.into(), cx);
+                        })),
+                );
+            }
+
+            setting_card(
+                fg,
+                vec![
+                    setting_row(
+                        "Accent Color",
+                        "Override the active accent color for tabs, borders, and highlights",
+                        fg,
+                        swatches.into_any_element(),
+                    ),
+                    setting_row(
+                        "Tab Bar Style",
+                        "Visual style for workspace tabs",
+                        fg,
+                        segmented_control(
+                            "tab-bar-style",
+                            &[
+                                ("Pills", "pills"),
+                                ("Underline", "underline"),
+                                ("Minimal", "minimal"),
+                            ],
+                            match cfg.window.tab_bar_style {
+                                TabBarStyle::Pills => "pills",
+                                TabBarStyle::Underline => "underline",
+                                TabBarStyle::Minimal => "minimal",
+                            },
+                            fg,
+                            accent,
+                            &["window", "tab_bar_style"],
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Tab Bar Density",
+                        "Height of the top tab bar",
+                        fg,
+                        tab_density.into_any_element(),
+                    ),
+                    setting_row(
+                        "Show Status Bar",
+                        "Display cwd, pane count, and live widgets bar",
+                        fg,
+                        toggle_switch(
+                            "toggle-statusbar",
+                            show_statusbar,
+                            fg,
+                            accent,
+                            move |ws, _, _, cx| {
+                                ws.update_config_setting(
+                                    &["window", "show_statusbar"],
+                                    (!show_statusbar).into(),
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Status Bar Position",
+                        "Dock the status bar at the bottom or top of the window",
+                        fg,
+                        segmented_control(
+                            "statusbar-pos",
+                            &[("Bottom", "bottom"), ("Top", "top")],
+                            match cfg.window.statusbar_position {
+                                BarPosition::Bottom => "bottom",
+                                BarPosition::Top => "top",
+                            },
+                            fg,
+                            accent,
+                            &["window", "statusbar_position"],
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Sidebar Position",
+                        "Dock the Agents & Panels sidebar on the right or left",
+                        fg,
+                        segmented_control(
+                            "sidebar-pos",
+                            &[("Left", "left"), ("Right", "right")],
+                            match cfg.window.sidebar_position {
+                                SidebarPosition::Left => "left",
+                                SidebarPosition::Right => "right",
+                            },
+                            fg,
+                            accent,
+                            &["window", "sidebar_position"],
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Sidebar Width",
+                        "Width of the Agents & Panels sidebar",
+                        fg,
+                        stepper(
+                            "sidebar-width",
+                            format!("{:.0}px", sidebar_w),
+                            fg,
+                            move |ws, _, _, cx| {
+                                let next = (sidebar_w - 20.0).max(220.0) as i64;
+                                ws.update_config_setting(
+                                    &["window", "sidebar_width"],
+                                    next.into(),
+                                    cx,
+                                );
+                            },
+                            move |ws, _, _, cx| {
+                                let next = (sidebar_w + 20.0).min(440.0) as i64;
+                                ws.update_config_setting(
+                                    &["window", "sidebar_width"],
+                                    next.into(),
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Split Pane Headers",
+                        "Show title and agent badge header bars on split panes",
+                        fg,
+                        toggle_switch(
+                            "toggle-pane-headers",
+                            show_pane_headers,
+                            fg,
+                            accent,
+                            move |ws, _, _, cx| {
+                                ws.update_config_setting(
+                                    &["window", "show_pane_headers"],
+                                    (!show_pane_headers).into(),
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ),
+                    ),
+                    setting_row(
+                        "Dim Inactive Splits",
+                        "Subtly darken unfocused split panes so the active pane stands out",
+                        fg,
+                        stepper(
+                            "inactive-dim",
+                            format!("{:.0}%", inactive_dim * 100.0),
+                            fg,
+                            move |ws, _, _, cx| {
+                                let next = ((inactive_dim - 0.05).max(0.0) * 100.0).round() / 100.0;
+                                ws.update_config_setting(
+                                    &["window", "inactive_pane_dim"],
+                                    (next as f64).into(),
+                                    cx,
+                                );
+                            },
+                            move |ws, _, _, cx| {
+                                let next =
+                                    ((inactive_dim + 0.05).min(0.40) * 100.0).round() / 100.0;
+                                ws.update_config_setting(
+                                    &["window", "inactive_pane_dim"],
+                                    (next as f64).into(),
+                                    cx,
+                                );
+                            },
+                            cx,
+                        ),
+                    ),
+                ],
+            )
+        })
         .into_any_element()
 }
 
@@ -1250,6 +1518,7 @@ fn render_agents(
 
 fn render_widgets(
     cfg: &Config,
+    widget_draft: Option<&WidgetDraft>,
     fg: Hsla,
     accent: Hsla,
     cx: &mut Context<Workspace>,
@@ -1257,19 +1526,502 @@ fn render_widgets(
     let border = fg.opacity(0.14);
     let muted = fg.opacity(0.58);
 
+    // Interactive Widget & Panel Creator form (when open)
+    let creator_card = widget_draft.map(|draft| {
+        let is_edit = draft.editing_id.is_some();
+        let label_focused = draft.focused_field == WidgetDraftField::Label;
+        let cmd_focused = draft.focused_field == WidgetDraftField::Command;
+
+        const ICONS: &[Option<&str>] = &[
+            None,
+            Some("⚡"),
+            Some("🔋"),
+            Some("💾"),
+            Some("🌐"),
+            Some("🐳"),
+            Some("📊"),
+            Some("🔥"),
+            Some("☁"),
+            Some("🎵"),
+            Some("✦"),
+        ];
+        let mut icon_row = div().flex().items_center().gap_1().flex_wrap();
+        for (i, &ic) in ICONS.iter().enumerate() {
+            let selected = draft.icon.as_deref() == ic;
+            let ic_owned = ic.map(str::to_string);
+            icon_row = icon_row.child(
+                div()
+                    .id(gpui::SharedString::from(format!("wd-icon-{i}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if selected { accent } else { border })
+                    .bg(if selected {
+                        accent.opacity(0.24)
+                    } else {
+                        fg.opacity(0.05)
+                    })
+                    .text_color(fg)
+                    .child(ic.unwrap_or("None"))
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.set_widget_draft_icon(ic_owned.clone(), cx);
+                    })),
+            );
+        }
+
+        let mut mode_row = div().flex().items_center().gap_1();
+        for (lbl, mode) in [
+            ("Chip", WidgetDisplayMode::Chip),
+            ("Card", WidgetDisplayMode::Card),
+            ("Progress", WidgetDisplayMode::Progress),
+            ("Log Panel", WidgetDisplayMode::Log),
+        ] {
+            let active = draft.display_mode == mode;
+            mode_row = mode_row.child(
+                div()
+                    .id(gpui::SharedString::from(format!("wd-mode-{lbl}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if active { accent } else { border })
+                    .bg(if active {
+                        accent.opacity(0.24)
+                    } else {
+                        fg.opacity(0.05)
+                    })
+                    .text_color(fg)
+                    .child(lbl)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.set_widget_draft_display_mode(mode, cx);
+                    })),
+            );
+        }
+
+        let mut loc_row = div().flex().items_center().gap_1();
+        for (lbl, loc) in [
+            ("Statusbar", WidgetLocation::Statusbar),
+            ("Sidebar", WidgetLocation::Sidebar),
+            ("Both", WidgetLocation::Both),
+        ] {
+            let active = draft.location == loc;
+            loc_row = loc_row.child(
+                div()
+                    .id(gpui::SharedString::from(format!("wd-loc-{lbl}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if active { accent } else { border })
+                    .bg(if active {
+                        accent.opacity(0.24)
+                    } else {
+                        fg.opacity(0.05)
+                    })
+                    .text_color(fg)
+                    .child(lbl)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.set_widget_draft_location(loc, cx);
+                    })),
+            );
+        }
+
+        let mut int_row = div().flex().items_center().gap_1().flex_wrap();
+        for (lbl, secs) in [
+            ("1s", 1u64),
+            ("2s", 2),
+            ("5s", 5),
+            ("10s", 10),
+            ("30s", 30),
+            ("60s", 60),
+            ("5m", 300),
+        ] {
+            let active = draft.interval_secs == secs;
+            int_row = int_row.child(
+                div()
+                    .id(gpui::SharedString::from(format!("wd-int-{lbl}")))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(if active { accent } else { border })
+                    .bg(if active {
+                        accent.opacity(0.24)
+                    } else {
+                        fg.opacity(0.05)
+                    })
+                    .text_color(fg)
+                    .child(lbl)
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.set_widget_draft_interval(secs, cx);
+                    })),
+            );
+        }
+
+        const COLORS: &[(&str, Option<&str>)] = &[
+            ("Auto", None),
+            ("Green", Some("#a6e3a1")),
+            ("Blue", Some("#89b4fa")),
+            ("Mauve", Some("#cba6f7")),
+            ("Peach", Some("#fab387")),
+            ("Yellow", Some("#f9e2af")),
+            ("Red", Some("#f38ba8")),
+            ("Teal", Some("#94e2d5")),
+        ];
+        let mut col_row = div().flex().items_center().gap_1p5().flex_wrap();
+        for &(name, hex_opt) in COLORS {
+            let selected = match (draft.color.as_deref(), hex_opt) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            let hex_owned = hex_opt.map(str::to_string);
+            if let Some(hex_val) = hex_opt {
+                let c = parse_hex_color(hex_val).unwrap_or(accent);
+                col_row = col_row.child(
+                    div()
+                        .id(gpui::SharedString::from(format!("wd-col-{name}")))
+                        .w(px(18.0))
+                        .h(px(18.0))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(c)
+                        .border_2()
+                        .border_color(if selected { fg } else { gpui::transparent_black() })
+                        .on_click(cx.listener(move |ws, _, _, cx| {
+                            ws.set_widget_draft_color(hex_owned.clone(), cx);
+                        })),
+                );
+            } else {
+                col_row = col_row.child(
+                    div()
+                        .id("wd-col-auto")
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_xs()
+                        .border_1()
+                        .border_color(if selected { accent } else { border })
+                        .bg(if selected {
+                            accent.opacity(0.22)
+                        } else {
+                            fg.opacity(0.05)
+                        })
+                        .text_color(fg)
+                        .child("Accent")
+                        .on_click(cx.listener(|ws, _, _, cx| {
+                            ws.set_widget_draft_color(None, cx);
+                        })),
+                );
+            }
+        }
+
+        let preview = if draft.test_running {
+            Some(
+                div()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(fg.opacity(0.05))
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Running command…"),
+            )
+        } else {
+            draft.test_output.as_ref().map(|res| match res {
+                Ok(out) => div()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(delphin_term::hex_alpha(0xa6e3a1, 0.12))
+                    .border_1()
+                    .border_color(delphin_term::hex_alpha(0xa6e3a1, 0.4))
+                    .font_family(cfg.font.family.clone())
+                    .text_xs()
+                    .text_color(fg)
+                    .child(out.clone()),
+                Err(err) => div()
+                    .p_2()
+                    .rounded_sm()
+                    .bg(delphin_term::hex_alpha(0xf38ba8, 0.12))
+                    .border_1()
+                    .border_color(delphin_term::hex_alpha(0xf38ba8, 0.4))
+                    .text_xs()
+                    .text_color(delphin_term::hex(0xf38ba8))
+                    .child(err.clone()),
+            })
+        };
+
+        div()
+            .p_3()
+            .rounded_lg()
+            .bg(accent.opacity(0.07))
+            .border_1()
+            .border_color(accent.opacity(0.45))
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(accent)
+                            .child(if is_edit {
+                                "EDIT WIDGET / PANEL"
+                            } else {
+                                "WIDGET & PANEL CREATOR"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Tab switches fields · ⌘↩ saves · Esc cancels"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(muted).child("Label"))
+                    .child(
+                        div()
+                            .id("wd-input-label")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .cursor_text()
+                            .bg(fg.opacity(0.06))
+                            .border_1()
+                            .border_color(if label_focused { accent } else { border })
+                            .text_xs()
+                            .text_color(if draft.label.is_empty() && !label_focused {
+                                muted
+                            } else {
+                                fg
+                            })
+                            .child(if label_focused {
+                                format!("{}▌", draft.label)
+                            } else if draft.label.is_empty() {
+                                "e.g. Git Status, Docker, Battery…".to_string()
+                            } else {
+                                draft.label.clone()
+                            })
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.set_widget_draft_field(WidgetDraftField::Label, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Shell Command (plain text, multi-line log, or JSON {text, percent, color})"),
+                    )
+                    .child(
+                        div()
+                            .id("wd-input-cmd")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .cursor_text()
+                            .bg(fg.opacity(0.06))
+                            .border_1()
+                            .border_color(if cmd_focused { accent } else { border })
+                            .font_family(cfg.font.family.clone())
+                            .text_xs()
+                            .text_color(if draft.command.is_empty() && !cmd_focused {
+                                muted
+                            } else {
+                                fg
+                            })
+                            .child(if cmd_focused {
+                                format!("{}▌", draft.command)
+                            } else if draft.command.is_empty() {
+                                "e.g. git status -sb".to_string()
+                            } else {
+                                draft.command.clone()
+                            })
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.set_widget_draft_field(WidgetDraftField::Command, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(muted).child("Icon"))
+                    .child(icon_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Panel Style"))
+                            .child(mode_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Placement"))
+                            .child(loc_row),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Refresh"))
+                            .child(int_row),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(muted).child("Color"))
+                            .child(col_row),
+                    ),
+            )
+            .children(preview)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt_1()
+                    .child(
+                        div()
+                            .id("wd-test-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(fg.opacity(0.08))
+                            .hover(|s| s.bg(fg.opacity(0.16)))
+                            .border_1()
+                            .border_color(border)
+                            .text_xs()
+                            .text_color(fg)
+                            .child(if draft.test_running {
+                                "Testing…"
+                            } else {
+                                "▶ Test Command"
+                            })
+                            .on_click(cx.listener(|ws, _, _, cx| {
+                                ws.test_widget_draft(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("wd-cancel-btn")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(fg.opacity(0.06))
+                                    .hover(|s| s.bg(fg.opacity(0.14)))
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.cancel_widget_draft(cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("wd-save-btn")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(accent.opacity(0.28))
+                                    .hover(|s| s.bg(accent.opacity(0.4)))
+                                    .border_1()
+                                    .border_color(accent)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(fg)
+                                    .child(if is_edit {
+                                        "Update Widget"
+                                    } else {
+                                        "Save Widget / Panel"
+                                    })
+                                    .on_click(cx.listener(|ws, _, _, cx| {
+                                        ws.save_widget_draft(cx);
+                                    })),
+                            ),
+                    ),
+            )
+    });
+
+    let total_widgets = cfg.widget.len();
     let mut rows: Vec<AnyElement> = Vec::new();
-    for w in &cfg.widget {
+    for (idx, w) in cfg.widget.iter().enumerate() {
         let id_toggle = w.id.clone();
         let id_remove = w.id.clone();
+        let id_edit = w.id.clone();
+        let id_up = w.id.clone();
+        let id_down = w.id.clone();
         let is_custom = w.kind == WidgetKind::Command;
         let desc = match (&w.kind, &w.command) {
-            (WidgetKind::AgyTokens, _) => "Live Antigravity 5h subscription limit remaining, model & context bar".to_string(),
+            (WidgetKind::AgyTokens, _) => {
+                "Live Antigravity 5h subscription limit remaining, model & context bar".to_string()
+            }
             (WidgetKind::Cpu, _) => "Real-time macOS CPU load percentage".to_string(),
             (WidgetKind::Memory, _) => "Live macOS RAM used vs total GB".to_string(),
             (WidgetKind::Git, _) => "Active pane's Git branch from .git/HEAD".to_string(),
             (WidgetKind::Clock, _) => "Local time (HH:MM)".to_string(),
-            (WidgetKind::Command, Some(cmd)) => format!("Command ({}s): {cmd}", w.interval_secs),
+            (WidgetKind::Command, Some(cmd)) => {
+                format!("{} ({}s): {cmd}", w.display_mode.as_str(), w.interval_secs)
+            }
             (WidgetKind::Command, None) => "Custom command widget".to_string(),
+        };
+        let label_display = match w.icon.as_deref().filter(|s| !s.is_empty()) {
+            Some(ic) => format!("{ic} {}", w.label),
+            None => w.label.clone(),
         };
 
         let mut loc_seg = div()
@@ -1292,7 +2044,7 @@ fn render_widgets(
             loc_seg = loc_seg.child(
                 div()
                     .id(gpui::SharedString::from(format!("wloc-{}-{loc_label}", w.id)))
-                    .px_2()
+                    .px_1p5()
                     .py_0p5()
                     .rounded_sm()
                     .cursor_pointer()
@@ -1327,6 +2079,61 @@ fn render_widgets(
                 ws.toggle_widget(&id_toggle, cx);
             }));
 
+        let reorder_btns = div()
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("wup-{}", w.id)))
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(if idx > 0 { muted } else { fg.opacity(0.2) })
+                    .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                    .child("↑")
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.move_widget(&id_up, -1, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("wdn-{}", w.id)))
+                    .px_1()
+                    .py_0p5()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(if idx + 1 < total_widgets {
+                        muted
+                    } else {
+                        fg.opacity(0.2)
+                    })
+                    .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                    .child("↓")
+                    .on_click(cx.listener(move |ws, _, _, cx| {
+                        ws.move_widget(&id_down, 1, cx);
+                    })),
+            );
+
+        let edit_btn = is_custom.then(|| {
+            div()
+                .id(gpui::SharedString::from(format!("wedit-{}", w.id)))
+                .px_1p5()
+                .py_0p5()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(accent)
+                .hover(|s| s.bg(accent.opacity(0.18)))
+                .child("✎")
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.start_edit_widget(&id_edit, window, cx);
+                }))
+        });
+
         let remove_btn = is_custom.then(|| {
             div()
                 .id(gpui::SharedString::from(format!("wdel-{}", w.id)))
@@ -1348,7 +2155,7 @@ fn render_widgets(
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap_3()
+                .gap_2()
                 .child(
                     div()
                         .flex()
@@ -1359,43 +2166,76 @@ fn render_widgets(
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(fg)
-                                .child(w.label.clone()),
+                                .child(label_display),
                         )
-                        .child(div().text_xs().text_color(muted).child(desc)),
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(desc),
+                        ),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
+                        .child(reorder_btns)
                         .child(loc_seg)
                         .child(toggle)
+                        .children(edit_btn)
                         .children(remove_btn),
                 )
                 .into_any_element(),
         );
     }
 
+    let template_btn = |id: &'static str,
+                        title: &'static str,
+                        sample: WidgetConfig,
+                        cx: &mut Context<Workspace>| {
+        div()
+            .id(id)
+            .px_2p5()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(fg.opacity(0.07))
+            .hover(|s| s.bg(accent.opacity(0.22)))
+            .border_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(fg)
+            .child(title)
+            .on_click(cx.listener(move |ws, _, _, cx| {
+                ws.add_sample_widget(sample.clone(), cx);
+            }))
+    };
+
     div()
         .flex()
         .flex_col()
         .gap_4()
-        .child(setting_card(fg, rows))
-        .child(setting_card(
-            fg,
-            vec![setting_row(
-                "Add Custom Command Widget",
-                "Appends a [[widget]] block to ~/.config/delphin/config.toml (supports plain text or JSON {text, percent, color})",
-                fg,
+        .when(widget_draft.is_none(), |el| {
+            el.child(
                 div()
                     .flex()
-                    .gap_2()
+                    .justify_between()
+                    .items_center()
                     .child(
                         div()
-                            .id("add-battery-widget")
-                            .px_2p5()
-                            .py_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Build custom statusbar widgets or live multi-line sidebar panels"),
+                    )
+                    .child(
+                        div()
+                            .id("open-widget-creator-btn")
+                            .px_3()
+                            .py_1p5()
                             .rounded_md()
                             .cursor_pointer()
                             .bg(accent.opacity(0.24))
@@ -1403,58 +2243,149 @@ fn render_widgets(
                             .border_1()
                             .border_color(accent)
                             .text_xs()
-                            .child("+ Battery")
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.add_sample_widget(
-                                    WidgetConfig {
-                                        id: "battery".into(),
-                                        kind: WidgetKind::Command,
-                                        label: "BAT".into(),
-                                        command: Some(
-                                            "pmset -g batt | grep -o '[0-9]*%' | head -n1".into(),
-                                        ),
-                                        interval_secs: 30,
-                                        location: WidgetLocation::Both,
-                                        color: Some("#a6e3a1".into()),
-                                        enabled: true,
-                                    },
-                                    cx,
-                                );
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("+ New Widget / Panel")
+                            .on_click(cx.listener(|ws, _, window, cx| {
+                                ws.start_new_widget(window, cx);
                             })),
+                    ),
+            )
+        })
+        .children(creator_card)
+        .child(setting_card(fg, rows))
+        .child(setting_card(
+            fg,
+            vec![
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child("One-Click Widget & Panel Templates"),
                     )
                     .child(
                         div()
-                            .id("add-disk-widget")
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(fg.opacity(0.08))
-                            .hover(|s| s.bg(fg.opacity(0.16)))
-                            .border_1()
-                            .border_color(border)
-                            .text_xs()
-                            .child("+ Disk")
-                            .on_click(cx.listener(|ws, _, _, cx| {
-                                ws.add_sample_widget(
-                                    WidgetConfig {
-                                        id: "disk".into(),
-                                        kind: WidgetKind::Command,
-                                        label: "SSD".into(),
-                                        command: Some(
-                                            "df -h / | awk 'NR==2{print $4\" free\"}'".into(),
-                                        ),
-                                        interval_secs: 60,
-                                        location: WidgetLocation::Sidebar,
-                                        color: Some("#89b4fa".into()),
-                                        enabled: true,
-                                    },
-                                    cx,
-                                );
-                            })),
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(template_btn(
+                                "tpl-battery",
+                                "🔋 + Battery",
+                                WidgetConfig {
+                                    id: "battery".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "Battery".into(),
+                                    icon: Some("🔋".into()),
+                                    command: Some(
+                                        "pmset -g batt | grep -o '[0-9]*%' | head -n1".into(),
+                                    ),
+                                    interval_secs: 30,
+                                    location: WidgetLocation::Both,
+                                    display_mode: WidgetDisplayMode::Progress,
+                                    color: Some("#a6e3a1".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            ))
+                            .child(template_btn(
+                                "tpl-disk",
+                                "💾 + Disk Free",
+                                WidgetConfig {
+                                    id: "disk".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "SSD".into(),
+                                    icon: Some("💾".into()),
+                                    command: Some(
+                                        "df -h / | awk 'NR==2{print $4\" free (\"$5\")\"}'".into(),
+                                    ),
+                                    interval_secs: 60,
+                                    location: WidgetLocation::Sidebar,
+                                    display_mode: WidgetDisplayMode::Progress,
+                                    color: Some("#89b4fa".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            ))
+                            .child(template_btn(
+                                "tpl-git-status",
+                                "✦ + Git Status Panel",
+                                WidgetConfig {
+                                    id: "git_status".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "Git Status".into(),
+                                    icon: Some("✦".into()),
+                                    command: Some("git status -sb 2>/dev/null || echo 'Not a git repo'".into()),
+                                    interval_secs: 5,
+                                    location: WidgetLocation::Sidebar,
+                                    display_mode: WidgetDisplayMode::Log,
+                                    color: Some("#cba6f7".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            ))
+                            .child(template_btn(
+                                "tpl-ports",
+                                "🌐 + Listening Ports",
+                                WidgetConfig {
+                                    id: "ports".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "Ports".into(),
+                                    icon: Some("🌐".into()),
+                                    command: Some(
+                                        "lsof -iTCP -sTCP:LISTEN -n -P 2>/dev/null | awk 'NR>1{print $1, $9}' | sort -u | head -n 8".into(),
+                                    ),
+                                    interval_secs: 15,
+                                    location: WidgetLocation::Sidebar,
+                                    display_mode: WidgetDisplayMode::Log,
+                                    color: Some("#94e2d5".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            ))
+                            .child(template_btn(
+                                "tpl-docker",
+                                "🐳 + Docker Panel",
+                                WidgetConfig {
+                                    id: "docker".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "Docker".into(),
+                                    icon: Some("🐳".into()),
+                                    command: Some(
+                                        "docker ps --format '{{.Names}} · {{.Status}}' 2>/dev/null | head -n 6".into(),
+                                    ),
+                                    interval_secs: 15,
+                                    location: WidgetLocation::Sidebar,
+                                    display_mode: WidgetDisplayMode::Log,
+                                    color: Some("#89b4fa".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            ))
+                            .child(template_btn(
+                                "tpl-local-ip",
+                                "⚡ + Local IP",
+                                WidgetConfig {
+                                    id: "local_ip".into(),
+                                    kind: WidgetKind::Command,
+                                    label: "IP".into(),
+                                    icon: Some("⚡".into()),
+                                    command: Some("ipconfig getifaddr en0 || ipconfig getifaddr en1".into()),
+                                    interval_secs: 60,
+                                    location: WidgetLocation::Statusbar,
+                                    display_mode: WidgetDisplayMode::Chip,
+                                    color: Some("#f9e2af".into()),
+                                    enabled: true,
+                                },
+                                cx,
+                            )),
                     )
                     .into_any_element(),
-            )],
+            ],
         ))
         .into_any_element()
 }

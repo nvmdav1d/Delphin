@@ -16,6 +16,8 @@ pub struct WidgetValue {
     pub detail: Option<String>,
     pub percent: Option<f32>,
     pub color: Option<Hsla>,
+    /// Multi-line output lines (up to 12) for `WidgetDisplayMode::Log` panels.
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -220,24 +222,28 @@ impl WidgetManager {
                 detail: Some(format!("{} cores · load {:.2}", self.cpu.cores, self.cpu.load_avg[0])),
                 percent: Some((self.cpu.total_percent / 100.0).clamp(0.0, 1.0)),
                 color: Some(usage_color(self.cpu.total_percent / 100.0)),
+                lines: Vec::new(),
             }),
             WidgetKind::Memory => Some(WidgetValue {
                 text: format!("{:.1}/{:.0}G", self.mem.used_gb, self.mem.total_gb),
                 detail: Some(format!("{mem_pct:.0}% RAM · click for breakdown")),
                 percent: Some((mem_pct / 100.0).clamp(0.0, 1.0)),
                 color: Some(usage_color(mem_pct / 100.0)),
+                lines: Vec::new(),
             }),
             WidgetKind::Git => self.git_branch.as_ref().map(|b| WidgetValue {
                 text: b.clone(),
                 detail: self.git_repo_root.clone(),
                 percent: None,
                 color: Some(delphin_term::hex(0xcba6f7)),
+                lines: Vec::new(),
             }),
             WidgetKind::Clock => Some(WidgetValue {
                 text: self.clock_text.clone(),
                 detail: Some(self.clock_full.clone()),
                 percent: None,
                 color: None,
+                lines: Vec::new(),
             }),
             WidgetKind::Command => self.custom_values.get(&w.id).cloned(),
             WidgetKind::AgyTokens => None, // rendered directly from AgyUsageSnapshot
@@ -304,9 +310,24 @@ struct CustomJsonOutput {
     percent: Option<f32>,
     #[serde(default)]
     color: Option<String>,
+    #[serde(default)]
+    lines: Vec<String>,
 }
 
-/// Parse custom command stdout: either JSON `{"text","detail","percent","color"}` or plain first line.
+/// Extract an embedded percentage (e.g. `87%` or `42.5%`) from plain text if present.
+fn extract_inline_percent(text: &str) -> Option<f32> {
+    let pct_idx = text.find('%')?;
+    let prefix = &text[..pct_idx];
+    let start = prefix
+        .rfind(|c: char| !c.is_ascii_digit() && c != '.')
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let num: f32 = prefix[start..].parse().ok()?;
+    Some((num / 100.0).clamp(0.0, 1.0))
+}
+
+/// Parse custom command stdout: either JSON `{"text","detail","percent","color","lines"}`
+/// or plain text (first line as `text`, up to 12 lines stored in `lines`, auto-detects `NN%`).
 pub fn parse_command_output(stdout: &str) -> Option<WidgetValue> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
@@ -326,18 +347,52 @@ pub fn parse_command_output(stdout: &str) -> Option<WidgetValue> {
                 }
             }),
             color: parsed.color.as_deref().and_then(parse_hex_color),
+            lines: parsed.lines.into_iter().take(12).collect(),
         });
     }
-    let first_line = trimmed.lines().next()?.trim();
-    if first_line.is_empty() {
-        return None;
-    }
+    let lines: Vec<String> = trimmed
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .take(12)
+        .map(str::to_string)
+        .collect();
+    let first_line = lines.first()?.trim();
+    let detail = if lines.len() > 1 {
+        Some(format!("{} lines", lines.len()))
+    } else {
+        None
+    };
     Some(WidgetValue {
         text: first_line.to_string(),
-        detail: None,
-        percent: None,
+        detail,
+        percent: extract_inline_percent(first_line),
         color: None,
+        lines,
     })
+}
+
+/// Run a custom widget shell command once synchronously (call on a background thread for live preview).
+pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetValue, String> {
+    let mut proc = std::process::Command::new("/bin/sh");
+    proc.args(["-c", cmd]);
+    if let Some(dir) = cwd {
+        proc.current_dir(dir);
+    }
+    let out = proc.output().map_err(|e| format!("Failed to run: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if let Some(val) = parse_command_output(&stdout) {
+        return Ok(val);
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let err_line = stderr.lines().next().unwrap_or("").trim();
+    if !err_line.is_empty() {
+        Err(err_line.to_string())
+    } else if !out.status.success() {
+        Err(format!("Exited with status {}", out.status))
+    } else {
+        Err("Command produced no output".to_string())
+    }
 }
 
 /// Walk up from `dir` to find `.git/HEAD` and return `(branch_or_sha, repo_root)`.
@@ -626,9 +681,14 @@ mod tests {
 
     #[test]
     fn parses_plain_and_json_custom_widget_outputs() {
-        let plain = parse_command_output("  87%\nignored second line").unwrap();
+        let plain = parse_command_output("  87%\nsecond line").unwrap();
         assert_eq!(plain.text, "87%");
-        assert!(plain.percent.is_none());
+        assert!((plain.percent.unwrap() - 0.87).abs() < 0.001);
+        assert_eq!(plain.lines.len(), 2);
+
+        let no_pct = parse_command_output("main\n").unwrap();
+        assert_eq!(no_pct.text, "main");
+        assert!(no_pct.percent.is_none());
 
         let json = parse_command_output(
             r##"{"text":"87%","detail":"Charging","percent":87,"color":"#a6e3a1"}"##,

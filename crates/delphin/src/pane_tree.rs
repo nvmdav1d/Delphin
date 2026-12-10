@@ -215,6 +215,8 @@ pub struct PaneChrome {
     pub fg: Hsla,
     pub accent: Hsla,
     pub show_headers: bool,
+    pub is_split: bool,
+    pub inactive_dim: f32,
     pub spinner_char: &'static str,
 }
 
@@ -480,6 +482,8 @@ impl PaneNode {
             fg,
             accent,
             show_headers,
+            is_split,
+            inactive_dim,
             spinner_char,
         } = chrome;
         match self {
@@ -628,6 +632,13 @@ impl PaneNode {
                         )
                 });
 
+                let dim_overlay = (is_split && !is_active && inactive_dim > 0.005).then(|| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(gpui::black().opacity(inactive_dim.clamp(0.0, 0.55)))
+                });
+
                 div()
                     .flex_1()
                     .min_w_0()
@@ -637,7 +648,7 @@ impl PaneNode {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .when(show_headers, |el| {
+                    .when(is_split, |el| {
                         el.border_1().border_color(if is_active {
                             accent.opacity(0.5)
                         } else {
@@ -653,12 +664,14 @@ impl PaneNode {
                     .children(header)
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_h_0()
                             .min_w_0()
                             .w_full()
                             .overflow_hidden()
-                            .child(view.clone()),
+                            .child(view.clone())
+                            .children(dim_overlay),
                     )
                     .into_any_element()
             }

@@ -118,11 +118,19 @@ pub fn save_widgets_to_config(config_path: &Path, widgets: &[WidgetConfig]) -> R
         t.insert("id", value(w.id.as_str()));
         t.insert("kind", value(w.kind.as_str()));
         t.insert("label", value(w.label.as_str()));
+        if let Some(ref icon) = w.icon
+            && !icon.is_empty()
+        {
+            t.insert("icon", value(icon.as_str()));
+        }
         if let Some(ref cmd) = w.command {
             t.insert("command", value(cmd.as_str()));
         }
         t.insert("interval_secs", value(w.interval_secs as i64));
         t.insert("location", value(w.location.as_str()));
+        if w.display_mode != crate::schema::WidgetDisplayMode::Card {
+            t.insert("display_mode", value(w.display_mode.as_str()));
+        }
         if let Some(ref color) = w.color {
             t.insert("color", value(color.as_str()));
         }

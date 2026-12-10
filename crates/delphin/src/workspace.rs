@@ -10,10 +10,11 @@ use delphin_agents::{
     is_agent_installed,
 };
 use delphin_config::{
-    AppearanceMode, BadgeMode, Config, ConfigWatcher, CursorStyle, HooksConsent, KeybindConfig,
-    OptionAsMetaConfig, Theme, WidgetConfig, WidgetKind, WidgetLocation,
-    create_starter_custom_theme, default_config_dir, default_config_path, load_config, load_theme,
-    remove_config_key, save_keybinds_to_config, save_widgets_to_config, update_config_file,
+    AppearanceMode, BadgeMode, BarPosition, Config, ConfigWatcher, CursorStyle, HooksConsent,
+    KeybindConfig, OptionAsMetaConfig, SidebarPosition, TabBarStyle, Theme, WidgetConfig,
+    WidgetDisplayMode, WidgetKind, WidgetLocation, create_starter_custom_theme, default_config_dir,
+    default_config_path, load_config, load_theme, remove_config_key, save_keybinds_to_config,
+    save_widgets_to_config, update_config_file,
 };
 use delphin_ipc::AgentKind;
 use delphin_macos::{
@@ -38,14 +39,15 @@ use crate::app_state::{
     send_to_pane_across_windows,
 };
 use crate::palette::{
-    AGENT_ITEMS, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, filter_commands,
+    AGENT_ITEMS, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, WidgetDraft,
+    WidgetDraftField, filter_commands,
 };
 use crate::pane_tree::{
     FocusDir, PaneChrome, PaneNode, SplitAxis, Tab, cached_home, format_cwd_label,
     is_login_shell_name,
 };
 use crate::settings_ui::{SettingsColors, render_settings_panel};
-use crate::widgets::WidgetManager;
+use crate::widgets::{WidgetManager, run_widget_command_once};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedWindowBounds {
@@ -265,6 +267,7 @@ pub struct Workspace {
     focused_widget: Option<String>,
     overlay: Option<OverlayMode>,
     recording_keybind: Option<String>,
+    widget_draft: Option<WidgetDraft>,
     pane_processes: HashMap<String, String>,
     subscribed_panes: HashSet<String>,
     closed_tabs: Vec<(Option<PathBuf>, Option<String>)>,
@@ -397,6 +400,7 @@ impl Workspace {
             focused_widget: None,
             overlay: initial_overlay,
             recording_keybind: None,
+            widget_draft: None,
             pane_processes: HashMap::new(),
             subscribed_panes: HashSet::new(),
             closed_tabs: Vec::new(),
@@ -1002,7 +1006,7 @@ impl Workspace {
     }
 
     fn set_sidebar_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        const SIDEBAR_W: f32 = 268.0;
+        let sidebar_w = self.sidebar_width_px();
         if open == self.sidebar_open {
             return;
         }
@@ -1014,9 +1018,9 @@ impl Workspace {
                 let max_right = window
                     .display(cx)
                     .map(|d| f32::from(d.bounds().origin.x + d.bounds().size.width))
-                    .unwrap_or(cur_w + f32::from(win_bounds.origin.x) + SIDEBAR_W);
+                    .unwrap_or(cur_w + f32::from(win_bounds.origin.x) + sidebar_w);
                 let avail = (max_right - f32::from(win_bounds.origin.x) - cur_w).max(0.0);
-                let delta = SIDEBAR_W.min(avail);
+                let delta = sidebar_w.min(avail);
                 if delta >= 1.0 {
                     for tab in &self.tabs {
                         for leaf in tab.root.leaves() {
@@ -1195,12 +1199,217 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn sidebar_width_px(&self) -> f32 {
+        self.config.window.sidebar_width.clamp(220.0, 440.0)
+    }
+
     pub fn add_sample_widget(&mut self, sample: WidgetConfig, cx: &mut Context<Self>) {
         let mut list = self.config.widget.clone();
         if !list.iter().any(|w| w.id == sample.id) {
             list.push(sample);
             self.persist_widgets(list, cx);
         }
+    }
+
+    pub fn move_widget(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        let mut list = self.config.widget.clone();
+        let Some(idx) = list.iter().position(|w| w.id == id) else {
+            return;
+        };
+        let target = idx as isize + delta;
+        if target < 0 || (target as usize) >= list.len() {
+            return;
+        }
+        list.swap(idx, target as usize);
+        self.persist_widgets(list, cx);
+    }
+
+    pub fn start_new_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.widget_draft = Some(WidgetDraft::new_empty());
+        self.overlay = Some(OverlayMode::Settings(SettingsTab::Widgets));
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub fn start_edit_widget(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(w) = self.config.widget.iter().find(|w| w.id == id) {
+            self.widget_draft = Some(WidgetDraft::from_config(w));
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn cancel_widget_draft(&mut self, cx: &mut Context<Self>) {
+        self.widget_draft = None;
+        cx.notify();
+    }
+
+    pub fn set_widget_draft_field(&mut self, field: WidgetDraftField, cx: &mut Context<Self>) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.focused_field = field;
+            cx.notify();
+        }
+    }
+
+    pub fn set_widget_draft_icon(&mut self, icon: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.icon = icon;
+            cx.notify();
+        }
+    }
+
+    pub fn set_widget_draft_location(&mut self, loc: WidgetLocation, cx: &mut Context<Self>) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.location = loc;
+            cx.notify();
+        }
+    }
+
+    pub fn set_widget_draft_display_mode(
+        &mut self,
+        mode: WidgetDisplayMode,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.display_mode = mode;
+            cx.notify();
+        }
+    }
+
+    pub fn set_widget_draft_interval(&mut self, secs: u64, cx: &mut Context<Self>) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.interval_secs = secs.max(1);
+            cx.notify();
+        }
+    }
+
+    pub fn set_widget_draft_color(&mut self, color: Option<String>, cx: &mut Context<Self>) {
+        if let Some(ref mut d) = self.widget_draft {
+            d.color = color;
+            cx.notify();
+        }
+    }
+
+    pub fn test_widget_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(ref mut draft) = self.widget_draft else {
+            return;
+        };
+        let cmd = draft.command.trim().to_string();
+        if cmd.is_empty() {
+            draft.test_output = Some(Err("Enter a shell command first".to_string()));
+            cx.notify();
+            return;
+        }
+        draft.test_running = true;
+        draft.test_output = None;
+        let cwd = self.tabs.get(self.active_tab).and_then(|t| {
+            t.active_pane.read(cx).terminal.read(cx).cwd.clone()
+        });
+        cx.notify();
+
+        let bg = cx
+            .background_executor()
+            .spawn(async move { run_widget_command_once(&cmd, cwd.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let res = bg.await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(ref mut d) = ws.widget_draft {
+                    d.test_running = false;
+                    d.test_output = Some(match res {
+                        Ok(val) => {
+                            if val.lines.len() > 1 {
+                                Ok(val.lines.join("\n"))
+                            } else if let Some(p) = val.percent {
+                                Ok(format!("{} ({:.0}%)", val.text, p * 100.0))
+                            } else {
+                                Ok(val.text)
+                            }
+                        }
+                        Err(e) => Err(e),
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_widget_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.widget_draft.clone() else {
+            return;
+        };
+        let label = draft.label.trim().to_string();
+        let cmd = draft.command.trim().to_string();
+        if label.is_empty() || cmd.is_empty() {
+            if let Some(ref mut d) = self.widget_draft {
+                d.test_output = Some(Err("Both Label and Shell Command are required".to_string()));
+            }
+            cx.notify();
+            return;
+        }
+
+        let mut list = self.config.widget.clone();
+        let slug: String = label
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let base_id = if slug.is_empty() {
+            "custom_panel".to_string()
+        } else {
+            slug
+        };
+
+        let id = if let Some(existing_id) = draft.editing_id {
+            existing_id
+        } else {
+            let mut candidate = base_id.clone();
+            let mut n = 2usize;
+            while list.iter().any(|w| w.id == candidate) {
+                candidate = format!("{base_id}_{n}");
+                n += 1;
+            }
+            candidate
+        };
+
+        let widget = WidgetConfig {
+            id: id.clone(),
+            kind: WidgetKind::Command,
+            label: label.clone(),
+            icon: draft.icon.filter(|s| !s.is_empty()),
+            command: Some(cmd),
+            interval_secs: draft.interval_secs.max(1),
+            location: draft.location,
+            display_mode: draft.display_mode,
+            color: draft.color.filter(|s| !s.is_empty()),
+            enabled: true,
+        };
+
+        if let Some(slot) = list.iter_mut().find(|w| w.id == id) {
+            *slot = widget;
+        } else {
+            list.push(widget);
+        }
+        self.widget_draft = None;
+        self.widgets.force_refresh_custom(&id);
+        self.persist_widgets(list, cx);
+        self.show_toast(format!("Saved widget '{label}'"), cx);
+    }
+
+    pub fn clear_accent_color(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = remove_config_key(&default_config_path(), &["window", "accent_color"]) {
+            self.show_toast(format!("Failed to reset accent color: {e}"), cx);
+            return;
+        }
+        self.reload_config(cx);
+        self.show_toast("Reset accent color to theme default".to_string(), cx);
     }
 
     fn persist_widgets(&mut self, list: Vec<WidgetConfig>, cx: &mut Context<Self>) {
@@ -1244,6 +1453,7 @@ impl Workspace {
 
     pub fn close_overlay(&mut self, cx: &mut Context<Self>) {
         self.recording_keybind = None;
+        self.widget_draft = None;
         self.overlay = None;
         cx.notify();
     }
@@ -1257,6 +1467,9 @@ impl Workspace {
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.recording_keybind = None;
+        if tab != SettingsTab::Widgets {
+            self.widget_draft = None;
+        }
         self.overlay = Some(OverlayMode::Settings(tab));
         cx.notify();
     }
@@ -1639,9 +1852,14 @@ impl Workspace {
             return;
         }
 
+        let sidebar_w = if self.sidebar_open {
+            self.sidebar_width_px()
+        } else {
+            0.0
+        };
         if let Some(ref mut drag) = self.split_drag {
             let vp = window.viewport_size();
-            let avail_w = (f32::from(vp.width) - if self.sidebar_open { 268.0 } else { 0.0 }).max(120.0);
+            let avail_w = (f32::from(vp.width) - sidebar_w).max(120.0);
             let avail_h = (f32::from(vp.height) - 60.0).max(120.0);
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 let span = tab.root.ratio_span_for_path(&drag.path, drag.axis);
@@ -2128,6 +2346,9 @@ impl Workspace {
                 self.overlay = Some(OverlayMode::Settings(SettingsTab::default()));
                 window.focus(&self.focus_handle, cx);
             }
+            PaletteCommand::CreateWidget => {
+                self.start_new_widget(window, cx);
+            }
             PaletteCommand::ToggleQuickTerminal => self.toggle_quick_terminal(cx),
             PaletteCommand::Find => self.open_search(window, cx),
             PaletteCommand::ClearScrollback => self.clear_active_scrollback(cx),
@@ -2206,6 +2427,15 @@ impl Workspace {
         {
             st.query.push_str(&clean);
             self.refresh_search(cx);
+            return true;
+        }
+        if let Some(ref mut draft) = self.widget_draft {
+            let target = match draft.focused_field {
+                WidgetDraftField::Label => &mut draft.label,
+                WidgetDraftField::Command => &mut draft.command,
+            };
+            target.push_str(&clean);
+            cx.notify();
             return true;
         }
         let Some(ref mut mode) = self.overlay else {
@@ -2300,6 +2530,50 @@ impl Workspace {
                 cx.stop_propagation();
                 return;
             }
+            return;
+        }
+        if let Some(ref mut draft) = self.widget_draft {
+            if key == "escape" {
+                self.widget_draft = None;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "tab" {
+                draft.focused_field = match draft.focused_field {
+                    WidgetDraftField::Label => WidgetDraftField::Command,
+                    WidgetDraftField::Command => WidgetDraftField::Label,
+                };
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "enter" && event.keystroke.modifiers.platform {
+                self.save_widget_draft(cx);
+                cx.stop_propagation();
+                return;
+            }
+            let target = match draft.focused_field {
+                WidgetDraftField::Label => &mut draft.label,
+                WidgetDraftField::Command => &mut draft.command,
+            };
+            if event.keystroke.modifiers.platform && key == "v" {
+                if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    let clean = clip.replace(['\r', '\n'], " ");
+                    target.push_str(&clean);
+                }
+            } else if event.keystroke.modifiers.platform && key == "backspace" {
+                target.clear();
+            } else if key == "backspace" {
+                target.pop();
+            } else if !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.control
+                && let Some(ref ch) = event.keystroke.key_char
+            {
+                target.push_str(ch);
+            }
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if key == "escape" {
@@ -2702,6 +2976,7 @@ impl Workspace {
                     .child("!")
             });
 
+            let tab_style = self.config.window.tab_bar_style;
             let tab_el = div()
                 .id(gpui::SharedString::from(format!("tab-{}", tab.id)))
                 .flex_shrink_0()
@@ -2710,23 +2985,50 @@ impl Workspace {
                 .gap_1p5()
                 .px_2p5()
                 .py_1()
-                .rounded_md()
                 .cursor_pointer()
                 .text_xs()
-                .border_1()
-                .border_color(if dangerous {
-                    danger_color.opacity(if active { 0.8 } else { 0.45 })
-                } else if active {
-                    fg.opacity(0.18)
-                } else {
-                    gpui::transparent_black()
+                .when(tab_style == TabBarStyle::Pills, |el| {
+                    el.rounded_md()
+                        .border_1()
+                        .border_color(if dangerous {
+                            danger_color.opacity(if active { 0.8 } else { 0.45 })
+                        } else if active {
+                            accent.opacity(0.45)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .bg(if dangerous {
+                            danger_color.opacity(if active { 0.2 } else { 0.1 })
+                        } else if active {
+                            fg.opacity(0.12)
+                        } else {
+                            fg.opacity(0.03)
+                        })
                 })
-                .bg(if dangerous {
-                    danger_color.opacity(if active { 0.2 } else { 0.1 })
-                } else if active {
-                    fg.opacity(0.12)
-                } else {
-                    fg.opacity(0.03)
+                .when(tab_style == TabBarStyle::Underline, |el| {
+                    el.rounded_t_sm()
+                        .border_b_2()
+                        .border_color(if dangerous {
+                            danger_color
+                        } else if active {
+                            accent
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .bg(if active {
+                            fg.opacity(0.07)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                })
+                .when(tab_style == TabBarStyle::Minimal, |el| {
+                    el.rounded_sm().bg(if dangerous {
+                        danger_color.opacity(0.16)
+                    } else if active {
+                        accent.opacity(0.14)
+                    } else {
+                        gpui::transparent_black()
+                    })
                 })
                 .hover(|s| s.bg(fg.opacity(0.15)).text_color(fg))
                 .text_color(if dangerous {
@@ -2880,11 +3182,12 @@ impl Workspace {
                     }))
             });
 
+        let tabbar_h = self.config.window.tab_bar_height.clamp(28.0, 48.0);
         div()
             .flex()
             .flex_shrink_0()
             .items_center()
-            .h(px(36.0))
+            .h(px(tabbar_h))
             .w_full()
             .pl(px(78.0))
             .pr_2()
@@ -3165,6 +3468,12 @@ impl Workspace {
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.open_widget_from_statusbar(w_id_click.clone(), window, cx);
                         }))
+                        .children(
+                            w.icon
+                                .as_ref()
+                                .filter(|s| !s.is_empty())
+                                .map(|ic| div().text_color(text_col).child(ic.clone())),
+                        )
                         .child(div().text_color(fg.opacity(0.5)).child(w.label.clone()))
                         .children(bar)
                         .child(div().text_color(text_col).child(val.text)),
@@ -3172,6 +3481,7 @@ impl Workspace {
             }
         }
 
+        let is_top = self.config.window.statusbar_position == BarPosition::Top;
         div()
             .flex()
             .flex_shrink_0()
@@ -3182,7 +3492,8 @@ impl Workspace {
             .px_3()
             .gap_3()
             .bg(bg.opacity(0.96))
-            .border_t_1()
+            .when(is_top, |el| el.border_b_1())
+            .when(!is_top, |el| el.border_t_1())
             .border_color(border)
             .text_xs()
             .child(
@@ -3742,15 +4053,18 @@ impl Workspace {
                 div().into_any_element()
             };
 
+            let sidebar_w = self.sidebar_width_px();
+            let on_left = self.config.window.sidebar_position == SidebarPosition::Left;
             return div()
                 .id("agent-sidebar-detail")
                 .flex_shrink_0()
-                .w(px(268.0))
+                .w(px(sidebar_w))
                 .h_full()
                 .min_h_0()
                 .overflow_y_scroll()
                 .bg(bg.opacity(0.97))
-                .border_l_1()
+                .when(on_left, |el| el.border_r_1())
+                .when(!on_left, |el| el.border_l_1())
                 .border_color(border)
                 .flex()
                 .flex_col()
@@ -3812,38 +4126,99 @@ impl Workspace {
                 let val = self.widgets.value_for(w)?;
                 let col = val.color.unwrap_or(accent);
                 let click_id = w.id.clone();
+                let title_text = match w.icon.as_deref().filter(|s| !s.is_empty()) {
+                    Some(ic) => format!("{ic} {}", w.label),
+                    None => w.label.clone(),
+                };
+
                 let bar = val.percent.map(|p| {
+                    let h = if w.display_mode == WidgetDisplayMode::Progress {
+                        7.0
+                    } else {
+                        5.0
+                    };
                     div()
                         .w_full()
-                        .h(px(5.0))
+                        .h(px(h))
                         .rounded_full()
                         .bg(fg.opacity(0.14))
                         .overflow_hidden()
                         .child(div().h_full().w(gpui::relative(p.max(0.02))).bg(col))
                 });
-                Some(
-                    div()
-                        .id(gpui::SharedString::from(format!("side-w-{}", w.id)))
-                        .p_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .bg(fg.opacity(0.05))
-                        .hover(|s| s.bg(fg.opacity(0.12)))
-                        .border_1()
-                        .border_color(border)
+
+                let body = match w.display_mode {
+                    WidgetDisplayMode::Chip => div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .text_xs()
+                        .child(div().text_color(muted).child(title_text))
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(col)
+                                .child(val.text),
+                        )
+                        .into_any_element(),
+                    WidgetDisplayMode::Log => {
+                        let mut log_box = div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .p_1p5()
+                            .rounded_sm()
+                            .bg(fg.opacity(0.04))
+                            .font_family(self.config.font.family.clone())
+                            .text_xs()
+                            .text_color(fg.opacity(0.85));
+                        if val.lines.is_empty() {
+                            log_box = log_box.child(val.text.clone());
+                        } else {
+                            for ln in val.lines.iter().take(10) {
+                                log_box = log_box.child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(ln.clone()),
+                                );
+                            }
+                        }
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(col)
+                                            .child(title_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(muted)
+                                            .child(format!("{}s", w.interval_secs)),
+                                    ),
+                            )
+                            .child(log_box)
+                            .into_any_element()
+                    }
+                    WidgetDisplayMode::Progress | WidgetDisplayMode::Card => div()
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .on_click(cx.listener(move |ws, _, window, cx| {
-                            ws.focus_widget_in_sidebar(click_id.clone(), window, cx);
-                        }))
                         .child(
                             div()
                                 .flex()
                                 .justify_between()
                                 .items_center()
                                 .text_xs()
-                                .child(div().text_color(muted).child(w.label.clone()))
+                                .child(div().text_color(muted).child(title_text))
                                 .child(
                                     div()
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -3854,11 +4229,33 @@ impl Workspace {
                         .children(bar)
                         .children(val.detail.map(|d| div().text_xs().text_color(muted).child(d)))
                         .into_any_element(),
+                };
+
+                Some(
+                    div()
+                        .id(gpui::SharedString::from(format!("side-w-{}", w.id)))
+                        .px_2()
+                        .py(if w.display_mode == WidgetDisplayMode::Chip {
+                            px(5.0)
+                        } else {
+                            px(8.0)
+                        })
+                        .rounded_md()
+                        .cursor_pointer()
+                        .bg(fg.opacity(0.05))
+                        .hover(|s| s.bg(fg.opacity(0.12)))
+                        .border_1()
+                        .border_color(border)
+                        .on_click(cx.listener(move |ws, _, window, cx| {
+                            ws.focus_widget_in_sidebar(click_id.clone(), window, cx);
+                        }))
+                        .child(body)
+                        .into_any_element(),
                 )
             })
             .collect();
 
-        let widgets_section = (!sidebar_widgets.is_empty()).then(|| {
+        let widgets_section = Some(
             div()
                 .p_3()
                 .border_b_1()
@@ -3876,25 +4273,56 @@ impl Workspace {
                                 .text_xs()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(accent)
-                                .child("WIDGETS"),
+                                .child("WIDGETS & PANELS"),
                         )
                         .child(
                             div()
-                                .id("customize-widgets-btn")
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(muted)
-                                .hover(|s| s.text_color(fg))
-                                .child("Customize")
-                                .on_click(cx.listener(|ws, _, window, cx| {
-                                    ws.overlay = Some(OverlayMode::Settings(SettingsTab::Widgets));
-                                    window.focus(&ws.focus_handle, cx);
-                                    cx.notify();
-                                })),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("new-panel-sidebar-btn")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .bg(accent.opacity(0.2))
+                                        .hover(|s| s.bg(accent.opacity(0.32)))
+                                        .text_xs()
+                                        .text_color(accent)
+                                        .child("+ New")
+                                        .on_click(cx.listener(|ws, _, window, cx| {
+                                            ws.start_new_widget(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("customize-widgets-btn")
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .hover(|s| s.text_color(fg))
+                                        .child("Edit")
+                                        .on_click(cx.listener(|ws, _, window, cx| {
+                                            ws.overlay =
+                                                Some(OverlayMode::Settings(SettingsTab::Widgets));
+                                            window.focus(&ws.focus_handle, cx);
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
-                .children(sidebar_widgets)
-        });
+                .when(sidebar_widgets.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Click + New to create a custom widget or live log panel."),
+                    )
+                })
+                .children(sidebar_widgets),
+        );
 
         let summary_text = format!("{working_cnt} working · {waiting_cnt} waiting · {done_cnt} done");
         let jump_btn = (waiting_cnt > 0).then(|| {
@@ -3920,15 +4348,18 @@ impl Workspace {
                 }))
         });
 
+        let sidebar_w = self.sidebar_width_px();
+        let on_left = self.config.window.sidebar_position == SidebarPosition::Left;
         div()
             .id("agent-sidebar-scroll")
             .flex_shrink_0()
-            .w(px(268.0))
+            .w(px(sidebar_w))
             .h_full()
             .min_h_0()
             .overflow_y_scroll()
             .bg(bg.opacity(0.97))
-            .border_l_1()
+            .when(on_left, |el| el.border_r_1())
+            .when(!on_left, |el| el.border_l_1())
             .border_color(border)
             .flex()
             .flex_col()
@@ -5063,14 +5494,15 @@ impl Workspace {
                 )
                 .into_any_element(),
             OverlayMode::Settings(tab) => div()
-                .max_w(max_w(740.0))
-                .max_h(max_h(540.0))
+                .max_w(max_w(780.0))
+                .max_h(max_h(580.0))
                 .overflow_hidden()
                 .child(render_settings_panel(
                     *tab,
                     &self.config,
                     self.effective_dark_mode(),
                     self.recording_keybind.as_deref(),
+                    self.widget_draft.as_ref(),
                     SettingsColors { bg, fg, accent },
                     cx,
                 ))
@@ -5205,7 +5637,13 @@ impl Render for Workspace {
         let palette = theme_to_palette(&self.theme);
         let bg = palette.background;
         let fg = palette.foreground;
-        let accent = palette.ansi[4];
+        let accent = self
+            .config
+            .window
+            .accent_color
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or(palette.ansi[4]);
 
         let overlay_open = self.overlay.is_some();
         for tab in &self.tabs {
@@ -5250,14 +5688,17 @@ impl Render for Workspace {
         };
 
         let active_pane_tree = self.tabs.get(self.active_tab).map(|tab| {
-            let show_headers = tab.root.leaf_count() > 1;
+            let is_split = tab.root.leaf_count() > 1;
+            let show_headers = is_split && self.config.window.show_pane_headers;
             let chrome = PaneChrome {
                 fg,
                 accent,
                 show_headers,
+                is_split,
+                inactive_dim: self.config.window.inactive_pane_dim,
                 spinner_char: SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()],
             };
-            if tab.zoomed && show_headers {
+            if tab.zoomed && is_split {
                 PaneNode::Leaf(tab.active_pane.clone()).render_tree(
                     &tab.active_pane,
                     chrome,
@@ -5373,15 +5814,32 @@ impl Render for Workspace {
 
         let viewport = window.viewport_size();
         let tabbar = self.render_tabbar(bg, fg, accent, waiting_count, spinner_tick, cx);
-        let statusbar = self.render_statusbar(
-            bg,
-            fg,
-            accent,
-            &agy_snap,
-            agy_quota.as_ref(),
-            spinner_tick,
-            cx,
-        );
+        let top_statusbar = (self.config.window.show_statusbar
+            && self.config.window.statusbar_position == BarPosition::Top)
+            .then(|| {
+                self.render_statusbar(
+                    bg,
+                    fg,
+                    accent,
+                    &agy_snap,
+                    agy_quota.as_ref(),
+                    spinner_tick,
+                    cx,
+                )
+            });
+        let bottom_statusbar = (self.config.window.show_statusbar
+            && self.config.window.statusbar_position == BarPosition::Bottom)
+            .then(|| {
+                self.render_statusbar(
+                    bg,
+                    fg,
+                    accent,
+                    &agy_snap,
+                    agy_quota.as_ref(),
+                    spinner_tick,
+                    cx,
+                )
+            });
         let search_bar = self.render_search_bar(bg, fg, accent, cx);
         let overlay = self.render_overlay(bg, fg, accent, &agy_snap, viewport, cx);
         let sidebar = self.sidebar_open.then(|| {
@@ -5398,6 +5856,12 @@ impl Render for Workspace {
                 cx,
             )
         });
+        let (left_sidebar, right_sidebar) =
+            if self.config.window.sidebar_position == SidebarPosition::Left {
+                (sidebar, None)
+            } else {
+                (None, sidebar)
+            };
 
         let recording = self.recording_keybind.is_some();
 
@@ -5663,6 +6127,7 @@ impl Render for Workspace {
                 cx.quit();
             }))
             .child(tabbar)
+            .children(top_statusbar)
             .child(
                 div()
                     .flex()
@@ -5672,6 +6137,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .w_full()
                     .overflow_hidden()
+                    .children(left_sidebar)
                     .child(
                         div()
                             .relative()
@@ -5685,9 +6151,9 @@ impl Render for Workspace {
                             .children(search_bar)
                             .children(resize_hud),
                     )
-                    .children(sidebar),
+                    .children(right_sidebar),
             )
-            .child(statusbar)
+            .children(bottom_statusbar)
             .children(floating_toast)
             .children(tab_drag_pill)
             .children(overlay)

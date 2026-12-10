@@ -120,6 +120,31 @@ pub enum BadgeMode {
     Custom,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBarStyle {
+    #[default]
+    Pills,
+    Underline,
+    Minimal,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BarPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarPosition {
+    #[default]
+    Right,
+    Left,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -134,6 +159,15 @@ pub struct WindowConfig {
     pub inline_images: bool,
     pub background_image: Option<String>,
     pub background_image_opacity: f32,
+    pub accent_color: Option<String>,
+    pub tab_bar_style: TabBarStyle,
+    pub tab_bar_height: f32,
+    pub show_statusbar: bool,
+    pub statusbar_position: BarPosition,
+    pub sidebar_position: SidebarPosition,
+    pub sidebar_width: f32,
+    pub show_pane_headers: bool,
+    pub inactive_pane_dim: f32,
 }
 
 impl Default for WindowConfig {
@@ -150,6 +184,15 @@ impl Default for WindowConfig {
             inline_images: true,
             background_image: None,
             background_image_opacity: 0.22,
+            accent_color: None,
+            tab_bar_style: TabBarStyle::Pills,
+            tab_bar_height: 38.0,
+            show_statusbar: true,
+            statusbar_position: BarPosition::Bottom,
+            sidebar_position: SidebarPosition::Right,
+            sidebar_width: 268.0,
+            show_pane_headers: true,
+            inactive_pane_dim: 0.0,
         }
     }
 }
@@ -261,15 +304,38 @@ impl WidgetLocation {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetDisplayMode {
+    Chip,
+    #[default]
+    Card,
+    Progress,
+    Log,
+}
+
+impl WidgetDisplayMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chip => "chip",
+            Self::Card => "card",
+            Self::Progress => "progress",
+            Self::Log => "log",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct WidgetConfig {
     pub id: String,
     pub kind: WidgetKind,
     pub label: String,
+    pub icon: Option<String>,
     pub command: Option<String>,
     pub interval_secs: u64,
     pub location: WidgetLocation,
+    pub display_mode: WidgetDisplayMode,
     pub color: Option<String>,
     pub enabled: bool,
 }
@@ -280,9 +346,11 @@ impl Default for WidgetConfig {
             id: "custom".to_string(),
             kind: WidgetKind::Command,
             label: "Custom".to_string(),
+            icon: None,
             command: None,
             interval_secs: 10,
             location: WidgetLocation::Statusbar,
+            display_mode: WidgetDisplayMode::Card,
             color: None,
             enabled: true,
         }
@@ -295,9 +363,11 @@ pub fn default_widgets() -> Vec<WidgetConfig> {
             id: "agy_tokens".into(),
             kind: WidgetKind::AgyTokens,
             label: "agy Tokens".into(),
+            icon: None,
             command: None,
             interval_secs: 1,
             location: WidgetLocation::Both,
+            display_mode: WidgetDisplayMode::Card,
             color: None,
             enabled: true,
         },
@@ -305,9 +375,11 @@ pub fn default_widgets() -> Vec<WidgetConfig> {
             id: "cpu".into(),
             kind: WidgetKind::Cpu,
             label: "CPU".into(),
+            icon: None,
             command: None,
             interval_secs: 2,
             location: WidgetLocation::Both,
+            display_mode: WidgetDisplayMode::Progress,
             color: None,
             enabled: true,
         },
@@ -315,9 +387,11 @@ pub fn default_widgets() -> Vec<WidgetConfig> {
             id: "memory".into(),
             kind: WidgetKind::Memory,
             label: "Memory".into(),
+            icon: None,
             command: None,
             interval_secs: 2,
             location: WidgetLocation::Both,
+            display_mode: WidgetDisplayMode::Progress,
             color: None,
             enabled: true,
         },
@@ -325,9 +399,11 @@ pub fn default_widgets() -> Vec<WidgetConfig> {
             id: "git".into(),
             kind: WidgetKind::Git,
             label: "Git Branch".into(),
+            icon: None,
             command: None,
             interval_secs: 2,
             location: WidgetLocation::Statusbar,
+            display_mode: WidgetDisplayMode::Chip,
             color: None,
             enabled: true,
         },
@@ -335,9 +411,11 @@ pub fn default_widgets() -> Vec<WidgetConfig> {
             id: "clock".into(),
             kind: WidgetKind::Clock,
             label: "Clock".into(),
+            icon: None,
             command: None,
             interval_secs: 5,
             location: WidgetLocation::Statusbar,
+            display_mode: WidgetDisplayMode::Chip,
             color: None,
             enabled: false,
         },

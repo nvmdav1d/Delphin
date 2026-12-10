@@ -9,10 +9,11 @@ pub use edit::{
 };
 pub use toml_edit::Value as TomlValue;
 pub use schema::{
-    AgentsConfig, AppearanceMode, BadgeMode, Config, CursorConfig, CursorStyle, FontConfig,
-    HooksConsent, KeybindConfig, OptionAsMetaConfig, QuickTerminalConfig, SnippetConfig,
-    TriggerConfig, WidgetConfig, WidgetKind, WidgetLocation, WindowConfig, default_config_dir,
-    default_config_path, default_widgets, load_config, parse_config_str,
+    AgentsConfig, AppearanceMode, BadgeMode, BarPosition, Config, CursorConfig, CursorStyle,
+    FontConfig, HooksConsent, KeybindConfig, OptionAsMetaConfig, QuickTerminalConfig,
+    SidebarPosition, SnippetConfig, TabBarStyle, TriggerConfig, WidgetConfig, WidgetDisplayMode,
+    WidgetKind, WidgetLocation, WindowConfig, default_config_dir, default_config_path,
+    default_widgets, load_config, parse_config_str,
 };
 pub use theme::{
     BUNDLED_THEMES, THEME_FAMILIES, Theme, available_theme_names, create_starter_custom_theme,

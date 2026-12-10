@@ -1,7 +1,63 @@
 //! Overlay modals: Command Palette (Cmd+Shift+P), Agent Launcher (Cmd+Shift+A), and Hook Consent.
 
 use delphin_agents::HookTarget;
+use delphin_config::{WidgetConfig, WidgetDisplayMode, WidgetLocation};
 use delphin_ipc::AgentKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidgetDraftField {
+    Label,
+    Command,
+}
+
+#[derive(Debug, Clone)]
+pub struct WidgetDraft {
+    pub editing_id: Option<String>,
+    pub label: String,
+    pub command: String,
+    pub icon: Option<String>,
+    pub location: WidgetLocation,
+    pub display_mode: WidgetDisplayMode,
+    pub interval_secs: u64,
+    pub color: Option<String>,
+    pub focused_field: WidgetDraftField,
+    pub test_output: Option<Result<String, String>>,
+    pub test_running: bool,
+}
+
+impl WidgetDraft {
+    pub fn new_empty() -> Self {
+        Self {
+            editing_id: None,
+            label: String::new(),
+            command: String::new(),
+            icon: Some("⚡".to_string()),
+            location: WidgetLocation::Both,
+            display_mode: WidgetDisplayMode::Card,
+            interval_secs: 10,
+            color: None,
+            focused_field: WidgetDraftField::Label,
+            test_output: None,
+            test_running: false,
+        }
+    }
+
+    pub fn from_config(w: &WidgetConfig) -> Self {
+        Self {
+            editing_id: Some(w.id.clone()),
+            label: w.label.clone(),
+            command: w.command.clone().unwrap_or_default(),
+            icon: w.icon.clone(),
+            location: w.location,
+            display_mode: w.display_mode,
+            interval_secs: w.interval_secs.max(1),
+            color: w.color.clone(),
+            focused_field: WidgetDraftField::Command,
+            test_output: None,
+            test_running: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LaunchTarget {
@@ -41,6 +97,7 @@ pub enum PaletteCommand {
     ClosePane,
     ToggleSidebar,
     OpenSettings,
+    CreateWidget,
     ToggleQuickTerminal,
     Find,
     ClearScrollback,
@@ -93,6 +150,7 @@ pub const COMMAND_ITEMS: &[PaletteItem] = &[
     PaletteItem { title: "Toggle Agent Sidebar", action_id: Some("toggle_sidebar"), fallback_shortcut: "⌘⇧S", command: PaletteCommand::ToggleSidebar },
     PaletteItem { title: "Jump to Next Waiting Agent", action_id: Some("jump_waiting_agent"), fallback_shortcut: "⌘⇧J", command: PaletteCommand::JumpNextWaitingAgent },
     PaletteItem { title: "Open Settings", action_id: Some("open_settings"), fallback_shortcut: "⌘,", command: PaletteCommand::OpenSettings },
+    PaletteItem { title: "Create Custom Widget / Panel…", action_id: None, fallback_shortcut: "", command: PaletteCommand::CreateWidget },
     PaletteItem { title: "Toggle Quick Terminal", action_id: None, fallback_shortcut: "⌥D", command: PaletteCommand::ToggleQuickTerminal },
     PaletteItem { title: "Find in Terminal", action_id: Some("find"), fallback_shortcut: "⌘F", command: PaletteCommand::Find },
     PaletteItem { title: "Embed GIF / Image Inline…", action_id: None, fallback_shortcut: "", command: PaletteCommand::EmbedImage },
