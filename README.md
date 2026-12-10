@@ -73,7 +73,10 @@ footprint "$PID" | head -n 16
   - Automatic foreground process-group + child-process detection and hook/plugin integration (`delphin-notify`) for **Antigravity (`agy`)**, **Claude Code**, **OpenCode** (v2 plugin), **Codex**, and **Gemini CLI**.
   - Full usage, session cost, context-window fill, and session resume parity across **`agy`**, **Claude Code**, and **OpenCode**, plus live **5-hour subscription limit remaining** & reset countdown in the statusbar and sidebar.
   - Native macOS notifications with click-to-focus across windows, Dock badge counts, live tool-name badges, and `⌘⇧J` Jump to Next Waiting Agent.
-- **macOS Finder Integration**: Right-click any folder or file in Finder → **Services → Open in Delphin** or **New Delphin Window Here**, **Open With → Delphin**, or drop a folder onto the Dock icon.
+- **macOS Native & Finder Integration**:
+  - **Finder Sync Extension (`DelphinFinder.appex`)**: Right-click **blank space inside any folder**, select a file/folder, or click the Finder toolbar button for **Open in Delphin** and **New Delphin Window Here** (`delphin://` URL routing).
+  - **Finder Services, Quick Action & Dock Drop**: Supports **Services**, **Open With → Delphin**, and dragging folders onto the Dock icon.
+  - **First-Launch Setup Wizard**: Guided 4-step onboarding for macOS permissions (Notifications, Full Disk Access, Finder registration), live theme/font preview, and selective coding-agent harness installation.
 - **Live Sparklines & Custom Widgets**: Built-in CPU & Memory sparklines, Git status, Clock, and custom shell `[[widget]]` panels with a cleaner sidebar overview and detail inspector.
 - **Inline Images & Animated GIFs**:
   - Supports **iTerm2 `OSC 1337;File=inline=1`** and **Kitty Graphics Protocol (`APC G`)** with chunking, zlib decompression, and 0%-idle-CPU animated GIF playback.
@@ -88,7 +91,7 @@ footprint "$PID" | head -n 16
 - `crates/agents` — Foreground process-group detection, hook payload parser & installers, `AgentRegistry`, `agy` usage & 5h quota tracker
 - `crates/config` — TOML schema, bundled themes, comment-preserving editor, file watcher
 - `crates/ipc` — Unix domain socket IPC server & client
-- `crates/macos` — Native macOS notifications, Dock badge, Carbon global hotkey, Finder service, vibrancy
+- `crates/macos` — Native macOS notifications, Dock badge, Carbon global hotkey, Finder Services / Quick Action & permissions, vibrancy (`bundle/FinderSync` hosts `DelphinFinder.appex`)
 - `crates/delphin-notify` — Fast zero-async CLI binary invoked by agent hooks and `--img`
 
 ## Build & Run
