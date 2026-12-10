@@ -1,6 +1,6 @@
 //! Extensible widget system: built-in macOS hardware/git/clock/agy widgets + custom `[[widget]]` commands.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,6 +48,8 @@ pub struct WidgetManager {
     prev_cpu: Option<(u64, u64, u64, u64)>, // user, system, idle, nice
     pub cpu: CpuBreakdown,
     pub mem: MemoryBreakdown,
+    pub cpu_history: VecDeque<f32>,
+    pub mem_history: VecDeque<f32>,
     pub git_branch: Option<String>,
     pub git_repo_root: Option<String>,
     pub clock_text: String,
@@ -77,6 +79,8 @@ impl WidgetManager {
                 ..CpuBreakdown::default()
             },
             mem: MemoryBreakdown::default(),
+            cpu_history: VecDeque::with_capacity(20),
+            mem_history: VecDeque::with_capacity(20),
             git_branch: None,
             git_repo_root: None,
             clock_text: hhmm,
@@ -272,6 +276,11 @@ impl WidgetManager {
                     self.cpu.idle_percent = (di as f64 * f).clamp(0.0, 100.0) as f32;
                     self.cpu.total_percent =
                         ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                    if self.cpu_history.len() >= 20 {
+                        self.cpu_history.pop_front();
+                    }
+                    self.cpu_history
+                        .push_back((self.cpu.total_percent / 100.0).clamp(0.0, 1.0));
                 }
             }
             self.prev_cpu = Some((u, s, i, n));
@@ -288,6 +297,13 @@ impl WidgetManager {
                 mem.delphin_mb = self.mem.delphin_mb;
                 mem.agy_mb = self.mem.agy_mb;
                 mem.agy_procs = self.mem.agy_procs;
+            }
+            if mem.total_gb > 0.0 {
+                if self.mem_history.len() >= 20 {
+                    self.mem_history.pop_front();
+                }
+                self.mem_history
+                    .push_back((mem.used_gb / mem.total_gb).clamp(0.0, 1.0));
             }
             self.mem = mem;
         }

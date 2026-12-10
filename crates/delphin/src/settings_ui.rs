@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use std::time::Duration;
+
 use delphin_agents::inspect_agent_statuses;
 use delphin_config::{
     AppearanceMode, BadgeMode, BarPosition, Config, CursorStyle, OptionAsMetaConfig,
@@ -11,7 +13,7 @@ use delphin_config::{
     WidgetLocation, custom_theme_names, default_config_dir, load_theme,
 };
 use delphin_term::parse_hex_color;
-use gpui::{AnyElement, Context, Hsla, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, Context, Hsla, div, ease_out_quint, prelude::*, px};
 
 use crate::actions::{
     ACTION_SPECS, active_keys_for, format_display_shortcut, normalize_keybind_spec,
@@ -1994,6 +1996,11 @@ fn render_widgets(
                                     })),
                             ),
                     ),
+            )
+            .with_animation(
+                "widget-creator-enter",
+                Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(6.0 * (1.0 - delta))),
             )
     });
 

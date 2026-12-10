@@ -26,10 +26,11 @@ use delphin_term::{
     load_image_from_path, next_frame_wait_at, parse_hex_color,
 };
 use gpui::{
-    AnyElement, Bounds, ContentMask, Context, Corners, Element, ElementId, Entity, FocusHandle,
-    FocusOutEvent, Focusable, GlobalElementId, Hsla, InspectorElementId, KeyDownEvent, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, Style, Window,
-    WindowBackgroundAppearance, div, fill, point, prelude::*, px, size,
+    Animation, AnimationExt, AnyElement, Bounds, ContentMask, Context, Corners, Element, ElementId,
+    Entity, FocusHandle, FocusOutEvent, Focusable, GlobalElementId, Hsla, InspectorElementId,
+    KeyDownEvent, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    RenderImage, Style, Window, WindowBackgroundAppearance, div, ease_out_quint, fill, point,
+    prelude::*, px, size,
 };
 
 use crate::actions::*;
@@ -262,6 +263,7 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     active_tab: usize,
     sidebar_open: bool,
+    sidebar_anim_gen: u64,
     sidebar_added_width: f32,
     sidebar_expected_width: Option<f32>,
     focused_widget: Option<String>,
@@ -395,6 +397,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: 0,
             sidebar_open: false,
+            sidebar_anim_gen: 0,
             sidebar_added_width: 0.0,
             sidebar_expected_width: None,
             focused_widget: None,
@@ -1009,6 +1012,9 @@ impl Workspace {
         let sidebar_w = self.sidebar_width_px();
         if open == self.sidebar_open {
             return;
+        }
+        if open {
+            self.sidebar_anim_gen = self.sidebar_anim_gen.wrapping_add(1);
         }
         if !window.is_fullscreen() {
             let win_bounds = window.bounds();
@@ -4146,6 +4152,63 @@ impl Workspace {
                         .child(div().h_full().w(gpui::relative(p.max(0.02))).bg(col))
                 });
 
+                let is_custom = w.kind == WidgetKind::Command;
+                let sparkline = match w.kind {
+                    WidgetKind::Cpu if self.widgets.cpu_history.len() >= 2 => {
+                        Some(render_sparkline(&self.widgets.cpu_history, col, fg.opacity(0.1), 18.0))
+                    }
+                    WidgetKind::Memory if self.widgets.mem_history.len() >= 2 => {
+                        Some(render_sparkline(&self.widgets.mem_history, col, fg.opacity(0.1), 18.0))
+                    }
+                    _ => None,
+                };
+                let quick_actions = is_custom.then(|| {
+                    let id_ref = w.id.clone();
+                    let id_ed = w.id.clone();
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("side-ref-{}", w.id)))
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(muted)
+                                .hover(|s| s.bg(fg.opacity(0.14)).text_color(fg))
+                                .child("↻")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |ws, _, _, cx| {
+                                    cx.stop_propagation();
+                                    ws.widgets.force_refresh_custom(&id_ref);
+                                    let cwd = ws.tabs.get(ws.active_tab).and_then(|t| {
+                                        t.active_pane.read(cx).terminal.read(cx).cwd.clone()
+                                    });
+                                    ws.widgets.tick(&ws.config.widget, cwd.as_deref(), false);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!("side-edit-{}", w.id)))
+                                .px_1()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(muted)
+                                .hover(|s| s.bg(accent.opacity(0.2)).text_color(accent))
+                                .child("✎")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |ws, _, window, cx| {
+                                    cx.stop_propagation();
+                                    ws.overlay = Some(OverlayMode::Settings(SettingsTab::Widgets));
+                                    ws.start_edit_widget(&id_ed, window, cx);
+                                })),
+                        )
+                });
+
                 let body = match w.display_mode {
                     WidgetDisplayMode::Chip => div()
                         .flex()
@@ -4155,9 +4218,16 @@ impl Workspace {
                         .child(div().text_color(muted).child(title_text))
                         .child(
                             div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(col)
-                                .child(val.text),
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(col)
+                                        .child(val.text),
+                                )
+                                .children(quick_actions),
                         )
                         .into_any_element(),
                     WidgetDisplayMode::Log => {
@@ -4201,8 +4271,15 @@ impl Workspace {
                                     )
                                     .child(
                                         div()
-                                            .text_color(muted)
-                                            .child(format!("{}s", w.interval_secs)),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_color(muted)
+                                                    .child(format!("{}s", w.interval_secs)),
+                                            )
+                                            .children(quick_actions),
                                     ),
                             )
                             .child(log_box)
@@ -4221,12 +4298,20 @@ impl Workspace {
                                 .child(div().text_color(muted).child(title_text))
                                 .child(
                                     div()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(col)
-                                        .child(val.text),
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(col)
+                                                .child(val.text),
+                                        )
+                                        .children(quick_actions),
                                 ),
                         )
                         .children(bar)
+                        .children(sparkline)
                         .children(val.detail.map(|d| div().text_xs().text_color(muted).child(d)))
                         .into_any_element(),
                 };
@@ -4414,6 +4499,11 @@ impl Workspace {
             )
             .children(jump_btn)
             .child(list)
+            .with_animation(
+                gpui::SharedString::from(format!("sidebar-anim-{}", self.sidebar_anim_gen)),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                move |el, delta| el.opacity(0.35 + 0.65 * delta),
+            )
             .into_any_element()
     }
 
@@ -4486,6 +4576,9 @@ impl Workspace {
                             .overflow_hidden()
                             .child(div().h_full().w(gpui::relative(ratio.max(0.02))).bg(bar_col)),
                     )
+                    .children((self.widgets.mem_history.len() >= 2).then(|| {
+                        render_sparkline(&self.widgets.mem_history, bar_col, fg.opacity(0.08), 28.0)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -4534,6 +4627,9 @@ impl Workspace {
                             .overflow_hidden()
                             .child(div().h_full().w(gpui::relative(ratio.max(0.02))).bg(bar_col)),
                     )
+                    .children((self.widgets.cpu_history.len() >= 2).then(|| {
+                        render_sparkline(&self.widgets.cpu_history, bar_col, fg.opacity(0.08), 28.0)
+                    }))
                     .child(
                         div()
                             .flex()
@@ -4573,18 +4669,46 @@ impl Workspace {
             WidgetKind::Command => {
                 let val = self.widgets.value_for(w);
                 let id_refresh = w.id.clone();
+                let id_edit = w.id.clone();
+                let id_del = w.id.clone();
                 let cmd_str = w.command.as_deref().unwrap_or("—");
+                let col = val.as_ref().and_then(|v| v.color).unwrap_or(accent);
+                let multiline = val.as_ref().filter(|v| v.lines.len() > 1).map(|v| {
+                    let mut box_el = div()
+                        .p_2()
+                        .rounded_sm()
+                        .bg(fg.opacity(0.05))
+                        .font_family(self.config.font.family.clone())
+                        .text_xs()
+                        .text_color(fg.opacity(0.9))
+                        .flex()
+                        .flex_col()
+                        .gap_0p5();
+                    for ln in v.lines.iter().take(12) {
+                        box_el = box_el.child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(ln.clone()),
+                        );
+                    }
+                    box_el
+                });
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(stat_box(
-                        "Output",
-                        val.as_ref().map(|v| v.text.clone()).unwrap_or_else(|| "Running…".into()),
-                        val.as_ref().and_then(|v| v.color).unwrap_or(fg),
-                    ))
+                    .when(multiline.is_none(), |el| {
+                        el.child(stat_box(
+                            "Output",
+                            val.as_ref()
+                                .map(|v| v.text.clone())
+                                .unwrap_or_else(|| "Running…".into()),
+                            col,
+                        ))
+                    })
+                    .children(multiline)
                     .children(val.as_ref().and_then(|v| v.percent).map(|p| {
-                        let col = val.as_ref().and_then(|v| v.color).unwrap_or(accent);
                         div()
                             .w_full()
                             .h(px(6.0))
@@ -4593,28 +4717,80 @@ impl Workspace {
                             .overflow_hidden()
                             .child(div().h_full().w(gpui::relative(p.max(0.02))).bg(col))
                     }))
-                    .child(div().text_xs().text_color(muted).child(format!("Every {}s · {cmd_str}", w.interval_secs)))
                     .child(
                         div()
-                            .id(gpui::SharedString::from(format!("w-refresh-{}", w.id)))
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .bg(fg.opacity(0.08))
-                            .hover(|s| s.bg(fg.opacity(0.16)))
                             .text_xs()
-                            .text_color(fg)
-                            .child("Refresh Now")
-                            .on_click(cx.listener(move |ws, _, _, cx| {
-                                ws.widgets.force_refresh_custom(&id_refresh);
-                                let cwd = ws
-                                    .tabs
-                                    .get(ws.active_tab)
-                                    .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
-                                ws.widgets.tick(&ws.config.widget, cwd.as_deref(), false);
-                                cx.notify();
-                            })),
+                            .text_color(muted)
+                            .child(format!(
+                                "{} · every {}s · {cmd_str}",
+                                w.display_mode.as_str(),
+                                w.interval_secs
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("w-refresh-{}", w.id)))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(fg.opacity(0.08))
+                                    .hover(|s| s.bg(fg.opacity(0.16)))
+                                    .text_xs()
+                                    .text_color(fg)
+                                    .child("↻ Refresh")
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        ws.widgets.force_refresh_custom(&id_refresh);
+                                        let cwd = ws.tabs.get(ws.active_tab).and_then(|t| {
+                                            t.active_pane.read(cx).terminal.read(cx).cwd.clone()
+                                        });
+                                        ws.widgets.tick(&ws.config.widget, cwd.as_deref(), false);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("w-edit-detail-{}", w.id)))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(accent.opacity(0.2))
+                                    .hover(|s| s.bg(accent.opacity(0.32)))
+                                    .text_xs()
+                                    .text_color(accent)
+                                    .child("✎ Edit")
+                                    .on_click(cx.listener(move |ws, _, window, cx| {
+                                        ws.overlay =
+                                            Some(OverlayMode::Settings(SettingsTab::Widgets));
+                                        ws.start_edit_widget(&id_edit, window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(gpui::SharedString::from(format!("w-del-detail-{}", w.id)))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .bg(fg.opacity(0.06))
+                                    .hover(|s| {
+                                        s.bg(delphin_term::hex_alpha(0xf38ba8, 0.22))
+                                            .text_color(delphin_term::hex(0xf38ba8))
+                                    })
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child("Remove")
+                                    .on_click(cx.listener(move |ws, _, _, cx| {
+                                        ws.focused_widget = None;
+                                        ws.remove_widget(&id_del, cx);
+                                    })),
+                            ),
                     )
                     .into_any_element()
             }
@@ -5609,7 +5785,12 @@ impl Workspace {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(modal),
+                        .child(modal)
+                        .with_animation(
+                            "overlay-modal-enter",
+                            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                            |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(10.0 * (1.0 - delta))),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -5809,6 +5990,11 @@ impl Render for Workspace {
                             ws.config_error = None;
                             cx.notify();
                         })),
+                )
+                .with_animation(
+                    gpui::SharedString::from(format!("toast-enter-{}", self.toast_gen)),
+                    Animation::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.1 + 0.9 * delta).mt(px(-8.0 * (1.0 - delta))),
                 )
         });
 
@@ -6238,6 +6424,38 @@ fn now_unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+/// Compact 20-bar sparkline mini-chart for live CPU & Memory panels (zero allocations).
+fn render_sparkline(
+    samples: &std::collections::VecDeque<f32>,
+    color: Hsla,
+    track_bg: Hsla,
+    height_px: f32,
+) -> AnyElement {
+    let mut row = div()
+        .w_full()
+        .h(px(height_px))
+        .px_1()
+        .py(px(2.0))
+        .rounded_sm()
+        .bg(track_bg)
+        .flex()
+        .items_end()
+        .gap(px(2.0));
+    let count = samples.len().max(1);
+    for (idx, &v) in samples.iter().enumerate() {
+        let clamped = v.clamp(0.06, 1.0);
+        let alpha = 0.4 + 0.6 * ((idx + 1) as f32 / count as f32);
+        row = row.child(
+            div()
+                .flex_1()
+                .h(gpui::relative(clamped))
+                .rounded_t_sm()
+                .bg(color.opacity(alpha)),
+        );
+    }
+    row.into_any_element()
 }
 
 fn state_color(state: AgentState) -> Hsla {
