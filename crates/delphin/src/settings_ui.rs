@@ -55,24 +55,27 @@ pub fn render_settings_panel(
 
     // Left navigation sidebar
     let mut nav = div()
+        .id("settings-nav-scroll")
         .flex_shrink_0()
-        .w(px(158.0))
+        .w(px(176.0))
         .h_full()
+        .min_h_0()
+        .overflow_y_scroll()
         .bg(sidebar_bg)
         .border_r_1()
         .border_color(border)
-        .p_3()
+        .p_3p5()
         .flex()
         .flex_col()
         .gap_1()
         .child(
             div()
-                .px_2()
+                .px_2p5()
                 .pb_2()
                 .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .font_weight(gpui::FontWeight::BOLD)
                 .text_color(muted)
-                .child("Settings"),
+                .child("SETTINGS"),
         );
 
     for &(tab, icon, label) in NAV_ITEMS {
@@ -82,14 +85,20 @@ pub fn render_settings_panel(
                 .id(gpui::SharedString::from(format!("settings-nav-{label}")))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_2p5()
                 .px_2p5()
-                .py_1p5()
-                .rounded_md()
+                .py_2()
+                .rounded_lg()
                 .cursor_pointer()
                 .text_xs()
+                .border_1()
+                .border_color(if is_active {
+                    accent.opacity(0.32)
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(if is_active {
-                    accent.opacity(0.22)
+                    accent.opacity(0.16)
                 } else {
                     gpui::transparent_black()
                 })
@@ -189,9 +198,7 @@ pub fn render_settings_panel(
 
     div()
         .w_full()
-        .max_w(px(740.0))
-        .h(px(520.0))
-        .max_h_full()
+        .h_full()
         .bg(panel_bg)
         .border_1()
         .border_color(border)
@@ -216,17 +223,18 @@ pub fn render_settings_panel(
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px_5()
-                        .py_3()
+                        .px_6()
+                        .py_3p5()
                         .border_b_1()
                         .border_color(border)
                         .child(
                             div()
                                 .flex()
                                 .flex_col()
+                                .gap_0p5()
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_base()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(title),
                                 )
@@ -235,14 +243,17 @@ pub fn render_settings_panel(
                         .child(
                             div()
                                 .id("close-settings")
-                                .px_2p5()
-                                .py_1()
-                                .rounded_md()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_lg()
                                 .cursor_pointer()
                                 .bg(fg.opacity(0.08))
-                                .hover(|s| s.bg(fg.opacity(0.16)))
+                                .border_1()
+                                .border_color(fg.opacity(0.10))
+                                .hover(|s| s.bg(fg.opacity(0.15)))
                                 .text_xs()
-                                .text_color(fg.opacity(0.85))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(fg.opacity(0.9))
                                 .child("Done")
                                 .on_click(cx.listener(|ws, _, window, cx| {
                                     ws.close_overlay(cx);
@@ -254,23 +265,46 @@ pub fn render_settings_panel(
                     div()
                         .id("settings-body-scroll")
                         .flex_1()
+                        .w_full()
+                        .min_w_0()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .overflow_x_hidden()
                         .p_5()
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .child(body),
+                        .child(
+                            div()
+                                .id(gpui::SharedString::from(format!(
+                                    "settings-tab-body-{active_tab:?}"
+                                )))
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(body)
+                                .with_animation(
+                                    gpui::SharedString::from(format!(
+                                        "settings-tab-enter-{active_tab:?}"
+                                    )),
+                                    Animation::new(Duration::from_millis(130))
+                                        .with_easing(ease_out_quint()),
+                                    |el, delta| {
+                                        el.opacity(0.35 + 0.65 * delta)
+                                            .mt(px(4.0 * (1.0 - delta)))
+                                    },
+                                ),
+                        ),
                 ),
         )
         .into_any_element()
 }
 
 fn setting_card(fg: Hsla, rows: Vec<AnyElement>) -> AnyElement {
-    let border = fg.opacity(0.12);
+    let border = fg.opacity(0.10);
     let mut card = div()
-        .rounded_lg()
-        .bg(fg.opacity(0.04))
+        .rounded_xl()
+        .bg(fg.opacity(0.035))
         .border_1()
         .border_color(border)
         .flex()
@@ -279,8 +313,8 @@ fn setting_card(fg: Hsla, rows: Vec<AnyElement>) -> AnyElement {
     for (i, row) in rows.into_iter().enumerate() {
         card = card.child(
             div()
-                .px_3p5()
-                .py_2p5()
+                .px_4()
+                .py_3()
                 .when(i + 1 < len, |el| el.border_b_1().border_color(border))
                 .child(row),
         );
@@ -298,20 +332,22 @@ fn setting_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap_4()
+        .gap_6()
         .child(
             div()
+                .flex_1()
                 .flex()
                 .flex_col()
+                .gap_0p5()
                 .min_w_0()
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(title),
                 )
-                .child(div().text_xs().text_color(fg.opacity(0.55)).child(desc)),
+                .child(div().text_xs().text_color(fg.opacity(0.60)).child(desc)),
         )
         .child(div().flex_shrink_0().child(control))
         .into_any_element()

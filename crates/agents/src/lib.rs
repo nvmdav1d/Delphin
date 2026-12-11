@@ -10,7 +10,7 @@ pub use agy_usage::{
     QuotaGroup, fetch_agy_quota, format_reset_countdown, format_tokens, model_context_limit,
     parse_agy_usage_json, parse_claude_transcript,
 };
-pub use detect::{classify_process, detect_foreground_agent, foreground_process_name};
+pub use detect::{classify_process, detect_foreground_agent, foreground_process_name, is_shell_proc};
 pub use hook_parse::{ParsedHook, parse_hook_payload};
 pub use install::{
     AgentInstallStatus, HookTarget, all_known_targets, detect_installed_targets,

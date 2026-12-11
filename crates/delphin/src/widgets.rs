@@ -324,11 +324,7 @@ impl WidgetManager {
                 .name("delphin-widget".into())
                 .stack_size(128 * 1024)
                 .spawn(move || {
-                    let mut proc = std::process::Command::new("/bin/sh");
-                    proc.args(["-c", &cmd]);
-                    if let Some(ref dir) = cwd {
-                        proc.current_dir(dir);
-                    }
+                    let mut proc = widget_shell_command(&cmd, cwd.as_deref());
                     match proc.output() {
                         Ok(out) => {
                             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -586,13 +582,47 @@ pub fn parse_command_output(stdout: &str) -> Option<WidgetValue> {
     })
 }
 
-/// Run a custom widget shell command once synchronously (call on a background thread for live preview).
-pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetValue, String> {
+/// Build `/bin/sh -c <cmd>` with Homebrew and user-local bin directories on `PATH`
+/// so custom widgets work when Delphin is launched from Finder/Dock.
+fn widget_shell_command(cmd: &str, cwd: Option<&str>) -> std::process::Command {
     let mut proc = std::process::Command::new("/bin/sh");
     proc.args(["-c", cmd]);
     if let Some(dir) = cwd {
         proc.current_dir(dir);
     }
+
+    let current_path = std::env::var("PATH").unwrap_or_default();
+    let mut entries: Vec<String> = Vec::new();
+    let mut push_unique = |p: String| {
+        if !p.is_empty() && !entries.contains(&p) {
+            entries.push(p);
+        }
+    };
+
+    for dir in [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+    ] {
+        push_unique(dir.to_string());
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        for rel in [".cargo/bin", ".local/bin", "bin"] {
+            push_unique(home.join(rel).to_string_lossy().into_owned());
+        }
+    }
+    for part in current_path.split(':') {
+        push_unique(part.to_string());
+    }
+    proc.env("PATH", entries.join(":"));
+    proc
+}
+
+/// Run a custom widget shell command once synchronously (call on a background thread for live preview).
+pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetValue, String> {
+    let mut proc = widget_shell_command(cmd, cwd);
     let out = proc.output().map_err(|e| format!("Failed to run: {e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     if let Some(val) = parse_command_output(&stdout) {

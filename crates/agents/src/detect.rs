@@ -21,7 +21,7 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-pub(crate) fn is_shell_proc(name: &str) -> bool {
+pub fn is_shell_proc(name: &str) -> bool {
     let trimmed = name.trim_start_matches('-').to_ascii_lowercase();
     matches!(trimmed.as_str(), "fish" | "zsh" | "bash" | "sh" | "login")
 }

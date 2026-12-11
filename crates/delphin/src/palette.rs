@@ -287,6 +287,13 @@ pub struct OnboardingState {
     pub notifications_prompted: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseTarget {
+    Tab(usize),
+    ActivePane,
+    Window,
+}
+
 #[derive(Debug, Clone)]
 pub enum OverlayMode {
     CommandPalette { query: String, selected: usize },
@@ -300,6 +307,10 @@ pub enum OverlayMode {
     },
     RenameTab { input: String },
     EmbedImage { input: String },
+    ConfirmClose {
+        target: CloseTarget,
+        running_procs: Vec<String>,
+    },
     Settings(SettingsTab),
     Onboarding(OnboardingState),
 }

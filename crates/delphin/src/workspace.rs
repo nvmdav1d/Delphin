@@ -39,7 +39,7 @@ use crate::app_state::{
     refresh_agy_quota_async, send_to_pane_across_windows, set_tab_drop_highlight,
 };
 use crate::palette::{
-    AGENT_ITEMS, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, WidgetDraft,
+    AGENT_ITEMS, CloseTarget, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, WidgetDraft,
     WidgetDraftField, filter_commands,
 };
 use crate::pane_tree::{
@@ -1760,13 +1760,85 @@ impl Workspace {
         window.remove_window();
     }
 
+    fn running_procs_for_panes(&self, panes: &[Entity<TerminalView>], cx: &gpui::App) -> Vec<String> {
+        let agents = &cx.global::<AppState>().agents;
+        let mut procs = Vec::new();
+        let mut push_unique = |label: String| {
+            if !procs.iter().any(|p| p == &label) {
+                procs.push(label);
+            }
+        };
+        for leaf in panes {
+            let term = leaf.read(cx).terminal.read(cx);
+            if let Some(sess) = agents.get(&term.pane_id)
+                && matches!(
+                    sess.state,
+                    AgentState::Working | AgentState::NeedsInput | AgentState::Detected
+                )
+            {
+                push_unique(format!(
+                    "{} ({})",
+                    sess.agent.display_name(),
+                    sess.state.label().to_ascii_lowercase()
+                ));
+                continue;
+            }
+            let proc_name = delphin_agents::foreground_process_name(term.raw_fd)
+                .or_else(|| self.pane_processes.get(&term.pane_id).cloned());
+            if let Some(name) = proc_name {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && !delphin_agents::is_shell_proc(trimmed) {
+                    push_unique(trimmed.to_string());
+                }
+            }
+        }
+        procs
+    }
+
+    fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves: Vec<Entity<TerminalView>> =
+            self.tabs.iter().flat_map(|t| t.root.leaves()).collect();
+        let running_procs = self.running_procs_for_panes(&leaves, cx);
+        if !running_procs.is_empty() {
+            self.overlay = Some(OverlayMode::ConfirmClose {
+                target: CloseTarget::Window,
+                running_procs,
+            });
+            cx.notify();
+            return;
+        }
+        self.close_window_with_session(window, cx);
+    }
+
     fn close_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.is_empty() {
             return;
         }
         let target = self.tabs[self.active_tab].active_pane.clone();
-        let pane_id = target.read(cx).terminal.read(cx).pane_id.clone();
-        let closed_cwd = target.read(cx).terminal.read(cx).cwd.clone().map(PathBuf::from);
+        let running_procs = self.running_procs_for_panes(&[target], cx);
+        if !running_procs.is_empty() {
+            self.overlay = Some(OverlayMode::ConfirmClose {
+                target: CloseTarget::ActivePane,
+                running_procs,
+            });
+            cx.notify();
+            return;
+        }
+        self.perform_close_active_pane(window, cx);
+    }
+
+    fn perform_close_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let target = self.tabs[self.active_tab].active_pane.clone();
+        let term = target.read(cx).terminal.clone();
+        let pane_id = term.read(cx).pane_id.clone();
+        let closed_cwd = term.read(cx).cwd.clone().map(PathBuf::from);
+        let imgs = term.update(cx, |t, _| t.take_all_images());
+        for img in imgs {
+            let _ = window.drop_image(img);
+        }
         {
             let app = cx.global_mut::<AppState>();
             app.agents.remove_pane(&pane_id);
@@ -1900,7 +1972,11 @@ impl Workspace {
             self.subscribed_panes.remove(&pid);
             self.pane_processes.remove(&pid);
         }
-        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+        if idx < self.active_tab {
+            self.active_tab -= 1;
+        } else {
+            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+        }
         self.focus_active_pane(window, cx);
 
         let wb = window.bounds();
@@ -2016,7 +2092,11 @@ impl Workspace {
         }
         if let Some((a, b)) = swap_info {
             self.tabs.swap(a, b);
-            self.active_tab = b;
+            if self.active_tab == a {
+                self.active_tab = b;
+            } else if self.active_tab == b {
+                self.active_tab = a;
+            }
         }
         if need_notify {
             cx.notify();
@@ -2055,7 +2135,11 @@ impl Workspace {
                     if self.tabs.is_empty() {
                         window.remove_window();
                     } else {
-                        self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                        if drag.tab_index < self.active_tab {
+                            self.active_tab -= 1;
+                        } else {
+                            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                        }
                         self.focus_active_pane(window, cx);
                         cx.notify();
                     }
@@ -2307,7 +2391,20 @@ impl Workspace {
         if saved.tabs.is_empty() {
             return false;
         }
-        self.tabs.clear();
+        for existing_tab in self.tabs.drain(..) {
+            for leaf in existing_tab.root.leaves() {
+                let term = leaf.read(cx).terminal.clone();
+                let pid = term.read(cx).pane_id.clone();
+                let imgs = term.update(cx, |t, _| t.take_all_images());
+                for img in imgs {
+                    let _ = window.drop_image(img);
+                }
+                cx.global_mut::<AppState>().agents.remove_pane(&pid);
+                self.pane_processes.remove(&pid);
+                self.subscribed_panes.remove(&pid);
+            }
+        }
+        set_dock_badge(cx.global::<AppState>().agents.waiting_count());
         for st in &saved.tabs {
             let (root, active_pane) = self.restore_pane_node(&st.root, cx);
             self.tabs.push(Tab {
@@ -2327,6 +2424,23 @@ impl Workspace {
     }
 
     fn close_tab_at(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if idx >= self.tabs.len() {
+            return;
+        }
+        let leaves = self.tabs[idx].root.leaves();
+        let running_procs = self.running_procs_for_panes(&leaves, cx);
+        if !running_procs.is_empty() {
+            self.overlay = Some(OverlayMode::ConfirmClose {
+                target: CloseTarget::Tab(idx),
+                running_procs,
+            });
+            cx.notify();
+            return;
+        }
+        self.perform_close_tab_at(idx, window, cx);
+    }
+
+    fn perform_close_tab_at(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if idx >= self.tabs.len() {
             return;
         }
@@ -2359,7 +2473,11 @@ impl Workspace {
             self.close_window_with_session(window, cx);
             return;
         }
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        if idx < self.active_tab {
+            self.active_tab -= 1;
+        } else {
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        }
         let focus = self.tabs[self.active_tab].active_pane.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
@@ -3110,6 +3228,26 @@ impl Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }
+            OverlayMode::ConfirmClose { target, .. } => {
+                let target = *target;
+                match key {
+                    "enter" | "y" => {
+                        self.overlay = None;
+                        match target {
+                            CloseTarget::Tab(idx) => self.perform_close_tab_at(idx, window, cx),
+                            CloseTarget::ActivePane => self.perform_close_active_pane(window, cx),
+                            CloseTarget::Window => self.close_window_with_session(window, cx),
+                        }
+                    }
+                    "n" => {
+                        self.overlay = None;
+                        self.focus_active_pane(window, cx);
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
             OverlayMode::Settings(_) | OverlayMode::Onboarding(_) => {}
         }
     }
@@ -3261,6 +3399,7 @@ impl Workspace {
                 .child(
                     div()
                         .id(gpui::SharedString::from(format!("tab-close-{}", tab.id)))
+                        .flex_shrink_0()
                         .px_1()
                         .rounded_sm()
                         .text_color(fg.opacity(if active { 0.55 } else { 0.28 }))
@@ -3292,19 +3431,28 @@ impl Workspace {
                     }),
                 );
 
-            tabs_row = tabs_row.child(tab_el);
+            tabs_row = tabs_row.child(
+                tab_el.with_animation(
+                    gpui::SharedString::from(format!("tab-enter-{}", tab.id)),
+                    Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
+            );
         }
 
         let new_tab_btn = div()
             .id("new-tab-btn")
             .flex_shrink_0()
-            .px_2()
-            .py_1()
+            .w(px(24.0))
+            .h(px(22.0))
+            .flex()
+            .items_center()
+            .justify_center()
             .rounded_md()
             .cursor_pointer()
             .text_xs()
             .text_color(fg.opacity(0.75))
-            .bg(fg.opacity(0.05))
+            .bg(fg.opacity(0.06))
             .hover(|s| s.bg(fg.opacity(0.16)).text_color(fg))
             .child("+")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3423,6 +3571,7 @@ impl Workspace {
                     .flex_1()
                     .h_full()
                     .min_w_0()
+                    .overflow_hidden()
                     .child(tabs_row)
                     .child(new_tab_btn)
                     .child(drag_spacer),
@@ -3525,7 +3674,13 @@ impl Workspace {
         };
 
         let is_light = fg.l < 0.5;
-        let mut right_widgets = div().flex().min_w_0().overflow_hidden().items_center().gap_1p5();
+        let mut right_widgets = div()
+            .flex()
+            .flex_shrink_0()
+            .max_w(gpui::relative(0.68))
+            .overflow_hidden()
+            .items_center()
+            .gap_1p5();
 
         for w in self
             .config
@@ -3737,7 +3892,7 @@ impl Workspace {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .h(px(24.0))
+            .h(px(26.0))
             .w_full()
             .px_3()
             .gap_3()
@@ -3749,7 +3904,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(100.0))
+                    .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
@@ -5355,6 +5510,11 @@ impl Workspace {
                         .child("×")
                         .on_click(cx.listener(|ws, _, window, cx| ws.close_search(window, cx))),
                 )
+                .with_animation(
+                    "search-bar-enter",
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(-6.0 * (1.0 - delta))),
+                )
                 .into_any_element(),
         )
     }
@@ -6075,16 +6235,16 @@ impl Workspace {
                     .into_any_element()
             }
             OverlayMode::RenameTab { input } => div()
-                .w(max_w(380.0))
+                .w(max_w(400.0))
                 .bg(bg.opacity(0.98))
                 .border_1()
                 .border_color(border)
-                .rounded_lg()
+                .rounded_xl()
                 .shadow_lg()
-                .p_4()
+                .p_5()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .text_color(fg)
                 .child(
                     div()
@@ -6115,16 +6275,16 @@ impl Workspace {
                 )
                 .into_any_element(),
             OverlayMode::EmbedImage { input } => div()
-                .w(max_w(440.0))
+                .w(max_w(460.0))
                 .bg(bg.opacity(0.98))
                 .border_1()
                 .border_color(border)
-                .rounded_lg()
+                .rounded_xl()
                 .shadow_lg()
-                .p_4()
+                .p_5()
                 .flex()
                 .flex_col()
-                .gap_2()
+                .gap_3()
                 .text_color(fg)
                 .child(
                     div()
@@ -6154,9 +6314,108 @@ impl Workspace {
                         .child("Tip: You can also Option+Drop any GIF/image onto a pane, or run `delphin-notify --img file.gif`"),
                 )
                 .into_any_element(),
+            OverlayMode::ConfirmClose {
+                target,
+                running_procs,
+            } => {
+                let target = *target;
+                let noun = match target {
+                    CloseTarget::Tab(_) => "Tab",
+                    CloseTarget::ActivePane => "Pane",
+                    CloseTarget::Window => "Window",
+                };
+                let proc_list = running_procs.join(", ");
+                let danger = delphin_term::hex(0xf38ba8);
+                div()
+                    .w(max_w(420.0))
+                    .bg(bg.opacity(0.98))
+                    .border_1()
+                    .border_color(border)
+                    .rounded_xl()
+                    .shadow_lg()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .text_color(fg)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("Close {noun}?")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(fg.opacity(0.75))
+                            .child(format!(
+                                "A process is still running in this {}: {}",
+                                noun.to_ascii_lowercase(),
+                                proc_list
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("confirm-close-cancel")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(fg.opacity(0.08))
+                                    .hover(|s| s.bg(fg.opacity(0.16)))
+                                    .text_xs()
+                                    .text_color(fg.opacity(0.85))
+                                    .child("Cancel (Esc)")
+                                    .on_click(cx.listener(|ws, _, window, cx| {
+                                        ws.overlay = None;
+                                        ws.focus_active_pane(window, cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-close-confirm")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(danger.opacity(0.22))
+                                    .border_1()
+                                    .border_color(danger.opacity(0.55))
+                                    .hover(|s| s.bg(danger.opacity(0.35)))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(danger)
+                                    .child(format!("Close {noun} (Enter)"))
+                                    .on_click(cx.listener(move |ws, _, window, cx| {
+                                        ws.overlay = None;
+                                        match target {
+                                            CloseTarget::Tab(idx) => {
+                                                ws.perform_close_tab_at(idx, window, cx)
+                                            }
+                                            CloseTarget::ActivePane => {
+                                                ws.perform_close_active_pane(window, cx)
+                                            }
+                                            CloseTarget::Window => {
+                                                ws.close_window_with_session(window, cx)
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            }
             OverlayMode::Settings(tab) => div()
-                .max_w(max_w(780.0))
-                .max_h(max_h(580.0))
+                .w(max_w(820.0))
+                .h(max_h(580.0))
                 .overflow_hidden()
                 .child(render_settings_panel(
                     *tab,
@@ -6182,6 +6441,8 @@ impl Workspace {
                 .items_start()
                 .justify_center()
                 .pt(px(52.0))
+                .px_4()
+                .pb_4()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|ws, _, window, cx| {
@@ -6551,7 +6812,7 @@ impl Render for Workspace {
                 window.toggle_fullscreen();
             }))
             .on_action(cx.listener(|ws, _: &CloseWindow, window, cx| {
-                ws.close_window_with_session(window, cx);
+                ws.request_close_window(window, cx);
             }))
             .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_active_pane(window, cx)))
             .on_action(cx.listener(|ws, _: &NextTab, window, cx| {

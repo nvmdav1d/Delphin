@@ -328,7 +328,11 @@ impl TerminalView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // Built-in Cmd+C / Cmd+V / Cmd+A fallback for terminal copy/paste/select-all.
-        if event.keystroke.modifiers.platform && !event.keystroke.modifiers.shift {
+        if event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.shift
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.control
+        {
             match event.keystroke.key.as_str() {
                 "c" => {
                     self.copy(cx);
@@ -951,9 +955,8 @@ impl Element for TerminalElement {
                         .clamp(-1, screen_lines.saturating_sub(1) as i32);
                     if e_row >= 0 {
                         let end_r = (e_row as usize).min(screen_lines.saturating_sub(1));
-                        if s_row <= end_r {
-                            scratch.damaged[s_row..=end_r].fill(true);
-                        }
+                        let (lo, hi) = (s_row.min(end_r), s_row.max(end_r));
+                        scratch.damaged[lo..=hi].fill(true);
                     }
                 }
             }

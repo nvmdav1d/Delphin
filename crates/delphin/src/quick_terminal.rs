@@ -141,6 +141,7 @@ impl Render for QuickTerminalView {
             .flex_col()
             .overflow_hidden()
             .bg(bg)
+            .key_context("Workspace")
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
