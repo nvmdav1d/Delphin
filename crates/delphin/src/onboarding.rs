@@ -1,6 +1,7 @@
 //! Full-window First-Launch Setup experience: macOS permissions, appearance, typography, and coding agents.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use delphin_agents::{all_known_targets, detect_installed_targets, install_selected};
 use delphin_config::{
@@ -13,7 +14,10 @@ use delphin_macos::{
     register_finder_services_now, request_notification_permission,
 };
 use delphin_term::parse_hex_color;
-use gpui::{AnyElement, Context, Hsla, MouseButton, div, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, Context, Hsla, MouseButton, div, ease_out_quint,
+    prelude::*, px,
+};
 
 use crate::palette::{OnboardingState, OnboardingStep, OverlayMode};
 use crate::workspace::Workspace;
@@ -197,8 +201,14 @@ pub fn render_onboarding_screen(
                 .id(gpui::SharedString::from(format!("onb-step-{idx}")))
                 .px_3()
                 .py_2p5()
-                .rounded_lg()
+                .rounded_xl()
                 .cursor_pointer()
+                .border_1()
+                .border_color(if active {
+                    accent.opacity(0.32)
+                } else {
+                    gpui::transparent_black()
+                })
                 .bg(if active {
                     accent.opacity(0.12)
                 } else {
@@ -242,8 +252,9 @@ pub fn render_onboarding_screen(
         );
     }
 
+    let progress_frac = (current_idx + 1) as f32 / OnboardingStep::ALL.len() as f32;
     let left_rail = div()
-        .w(px(232.0))
+        .w(px(240.0))
         .flex_shrink_0()
         .h_full()
         .bg(rail_bg)
@@ -258,25 +269,48 @@ pub fn render_onboarding_screen(
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_5()
                 .child(
                     div()
                         .px_2()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(accent)
+                                .child("DELPHIN"),
+                        )
                         .child(
                             div()
                                 .text_base()
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(fg)
-                                .child("Welcome to Delphin"),
+                                .child("Quick Setup"),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(muted)
-                                .child("Quick setup · ~30 seconds"),
+                                .child("About 30 seconds · change anytime"),
+                        )
+                        .child(
+                            div()
+                                .mt_1()
+                                .w_full()
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(fg.opacity(0.08))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(progress_frac))
+                                        .rounded_full()
+                                        .bg(accent),
+                                ),
                         ),
                 )
                 .child(rail_steps),
@@ -347,7 +381,22 @@ pub fn render_onboarding_screen(
                 .min_h_0()
                 .overflow_y_scroll()
                 .pr_1()
-                .child(body),
+                .child(
+                    div()
+                        .id(gpui::SharedString::from(format!(
+                            "onb-step-anim-{current_idx}"
+                        )))
+                        .child(body)
+                        .with_animation(
+                            gpui::SharedString::from(format!("onb-enter-{current_idx}")),
+                            Animation::new(Duration::from_millis(140))
+                                .with_easing(ease_out_quint()),
+                            |el, delta| {
+                                el.opacity(0.3 + 0.7 * delta)
+                                    .mt(px(6.0 * (1.0 - delta)))
+                            },
+                        ),
+                ),
         )
         .child(
             div()
@@ -544,12 +593,12 @@ fn render_permissions_step(
                     badge_ok: bool,
                     action: AnyElement| {
         div()
-            .p_3p5()
-            .rounded_lg()
+            .p_4()
+            .rounded_xl()
             .bg(surface)
             .border_1()
             .border_color(if badge_ok {
-                ok_color.opacity(0.35)
+                ok_color.opacity(0.32)
             } else {
                 border
             })

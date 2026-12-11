@@ -3595,6 +3595,13 @@ impl Workspace {
                         })),
                     )
                     .child(
+                        div()
+                            .w(px(1.0))
+                            .h(px(14.0))
+                            .mx_1()
+                            .bg(fg.opacity(0.10)),
+                    )
+                    .child(
                         icon_btn("palette-btn", "⌘⇧P").on_click(cx.listener(|ws, _, window, cx| {
                             ws.overlay = Some(OverlayMode::CommandPalette {
                                 query: String::new(),
@@ -4810,10 +4817,20 @@ impl Workspace {
                         .flex()
                         .justify_between()
                         .items_center()
+                        .gap_2()
                         .text_xs()
-                        .child(div().text_color(muted).child(title_text))
                         .child(
                             div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(muted)
+                                .child(title_text),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .gap_1()
@@ -4831,12 +4848,14 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .p_1p5()
-                            .rounded_sm()
-                            .bg(fg.opacity(0.04))
+                            .p_2()
+                            .rounded_lg()
+                            .bg(bg.opacity(0.45))
+                            .border_1()
+                            .border_color(fg.opacity(0.07))
                             .font_family(self.config.font.family.clone())
                             .text_xs()
-                            .text_color(fg.opacity(0.85));
+                            .text_color(fg.opacity(0.88));
                         if val.lines.is_empty() {
                             log_box = log_box.child(val.text.clone());
                         } else {
@@ -4852,21 +4871,27 @@ impl Workspace {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_1p5()
                             .child(
                                 div()
                                     .flex()
                                     .justify_between()
                                     .items_center()
+                                    .gap_2()
                                     .text_xs()
                                     .child(
                                         div()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(col)
                                             .child(title_text),
                                     )
                                     .child(
                                         div()
+                                            .flex_shrink_0()
                                             .flex()
                                             .items_center()
                                             .gap_1()
@@ -4884,16 +4909,26 @@ impl Workspace {
                     WidgetDisplayMode::Progress | WidgetDisplayMode::Card => div()
                         .flex()
                         .flex_col()
-                        .gap_1()
+                        .gap_1p5()
                         .child(
                             div()
                                 .flex()
                                 .justify_between()
                                 .items_center()
+                                .gap_2()
                                 .text_xs()
-                                .child(div().text_color(muted).child(title_text))
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .text_color(muted)
+                                        .child(title_text),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
                                         .flex()
                                         .items_center()
                                         .gap_1()
@@ -4915,16 +4950,18 @@ impl Workspace {
                 Some(
                     div()
                         .id(gpui::SharedString::from(format!("side-w-{}", w.id)))
-                        .px_2p5()
+                        .px_3()
                         .py(if w.display_mode == WidgetDisplayMode::Chip {
-                            px(6.0)
+                            px(7.0)
                         } else {
-                            px(8.0)
+                            px(10.0)
                         })
-                        .rounded_lg()
+                        .rounded_xl()
+                        .border_1()
+                        .border_color(fg.opacity(0.08))
                         .cursor_pointer()
                         .bg(card_bg)
-                        .hover(|s| s.bg(card_hover))
+                        .hover(|s| s.bg(card_hover).border_color(fg.opacity(0.14)))
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             ws.focus_widget_in_sidebar(click_id.clone(), window, cx);
                         }))
