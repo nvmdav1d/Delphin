@@ -25,6 +25,7 @@ Download [`Delphin-macos-arm64.dmg`](https://github.com/nvmdav1d/Delphin/release
 > ```sh
 > xattr -cr /Applications/Delphin.app
 > ```
+> I am also happy I got my first start which wasn't me woo hoo 
 
 ### Why Developers Switch to Delphin
 
