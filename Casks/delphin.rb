@@ -1,6 +1,6 @@
 cask "delphin" do
   version "0.1.0"
-  sha256 "176c34943b3847a05f61fde71eb7cf66c2834e7fb2361617e49b13c96ba5bd53"
+  sha256 "86e59471b087b7ef6bc45e378427cc49b490ca3ab2159046acbc7154d8b4c075"
 
   url "https://github.com/nvmdav1d/Delphin/releases/download/latest/Delphin-macos-arm64.dmg"
   name "Delphin"
