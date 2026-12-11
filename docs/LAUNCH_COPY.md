@@ -6,7 +6,7 @@
 
 ### Title
 ```
-Show HN: Delphin – A 9.9 MB native macOS GPU terminal in Rust/GPUI for coding agents
+Show HN: Delphin – Native macOS GPU terminal in Rust/GPUI for coding agents
 ```
 
 ### Author First Comment
@@ -16,7 +16,7 @@ Show HN: Delphin – A 9.9 MB native macOS GPU terminal in Rust/GPUI for coding 
 > Most of my day now is running 3–5 CLI coding agents in parallel (Claude Code, Antigravity/`agy`, OpenCode, Codex, Gemini CLI). In standard terminals, you lose track of which tab is waiting for approval, how much of your 5-hour subscription quota is left, or which pane just finished a long build.
 >
 > **Architecture & performance choices:**
-> - **9.9 MB `.app` bundle, zero Electron/WebView:** Everything is compiled Rust (`delphin` 7.7 MB + `delphin-notify` 540 KB synchronous hook CLI with no async runtime).
+> - **Pure native Rust + Metal, zero Electron/WebView:** Everything is compiled Rust (`delphin` + `delphin-notify` synchronous hook CLI with no async runtime) backed by GPUI's Metal renderer and `alacritty_terminal`.
 > - **Damage-driven Metal rendering (~0% idle CPU):** Frames only repaint on coalesced PTY `Wakeup` events or user input, with a per-row `ShapedLine` cache, trailing-space trimming before CoreText `shape_line`, and a shared thread-local `PrepaintScratch` buffer.
 > - **Memory hygiene:** On Apple M3, `ps -o rss` sits around ~116 MB (~152 MB physical footprint including macOS's Metal swapchain/atlas floor, ~27 MB Rust heap). Closed tabs explicitly drop GPU textures via `window.drop_image` and trigger `malloc_zone_pressure_relief`.
 > - **Agent-aware UX:** Foreground process-group inspection + lightweight Unix socket hooks (`delphin-notify`) power live tool badges, native click-to-focus notifications, `⌘⇧J` (Jump to Next Waiting Agent), and incremental byte-offset `transcript.jsonl` parsing for 5-hour quota & context-window bars.
@@ -33,7 +33,7 @@ Show HN: Delphin – A 9.9 MB native macOS GPU terminal in Rust/GPUI for coding 
 ### `r/ClaudeAI` — Agent Workflow & Quota Focus
 **Title:**
 ```
-I built a tiny (9.9 MB) native Mac terminal with live 5-hour quota tracking, context-window bars, and ⌘⇧J to jump straight to whichever agent is waiting on you
+I built a fast native Mac terminal with live 5-hour quota tracking, context-window bars, and ⌘⇧J to jump straight to whichever agent is waiting on you
 ```
 **Body:**
 > If you run multiple Claude Code / OpenCode / Codex / Antigravity sessions at once, you probably know the pain of tab-hunting to find which agent is sitting on an approval prompt or wondering how close you are to your 5-hour limit.
@@ -41,7 +41,7 @@ I built a tiny (9.9 MB) native Mac terminal with live 5-hour quota tracking, con
 > I built **Delphin** (open source, Rust + Metal GPU) to solve this:
 > - **Live 5-hour quota & context-window bar:** Tracks your remaining 5h limit, reset countdown, and context-window fill right in the statusbar and sidebar—plus one-click session resume.
 > - **`⌘⇧J` Jump to Waiting Agent:** Native notifications + Dock badge + a single shortcut that jumps across tabs and windows straight to whichever agent needs approval.
-> - **Fast & light:** 9.9 MB app bundle, ~0% idle CPU, nested split panes (`⌘D`), slide-down Quick Terminal (`⌥D`), and inline images/GIFs (iTerm2 + Kitty protocols).
+> - **Fast & responsive:** Metal GPU rendering with ~0% idle CPU, nested split panes (`⌘D`), slide-down Quick Terminal (`⌥D`), and inline images/GIFs (iTerm2 + Kitty protocols).
 >
 > **Install (Apple Silicon, macOS 13+):**
 > ```sh
@@ -56,15 +56,15 @@ I built a tiny (9.9 MB) native Mac terminal with live 5-hour quota tracking, con
 ### `r/rust` — GPUI / Metal / Memory Hygiene Focus
 **Title:**
 ```
-Delphin: A 9.9 MB native macOS GPU terminal built with Rust, GPUI, and alacritty_terminal (~0% idle CPU)
+Delphin: A native macOS GPU terminal built with Rust, GPUI, and alacritty_terminal (~0% idle CPU)
 ```
 **Body:**
 > I've been building **Delphin**, a native macOS terminal emulator in Rust on top of `gpui` (0.3, Metal backend) and `alacritty_terminal` (0.25), designed for multi-window workflows and parallel coding-agent CLIs.
 >
 > A few Rust/GPUI engineering details that might be interesting:
-> - **Bundle & binary size:** With `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, and `strip = true`, the entire signed `Delphin.app` (including `delphin-notify` CLI, `icon.icns`, and a native Objective-C Finder Sync `.appex`) is **9.9 MB**.
+> - **Damage-driven Metal rendering (~0% idle CPU):** Frames only repaint on coalesced PTY `Wakeup` events or user input, while animated GIF playback uses a channel-driven ticker that sleeps completely when no GIF is visible.
 > - **Text shaping fast path:** Before calling CoreText `shape_line`, `TerminalView` trims trailing invisible spaces (adjusting `TextRun` bounds), caches `ShapedLine` per row hash, and reuses a thread-local `PrepaintScratch` buffer across panes.
-> - **Zero-async hook binary:** `delphin-notify` is a 540 KB synchronous Rust binary talking over a Unix domain socket (`crates/ipc`) so agent lifecycle hooks add near-zero latency.
+> - **Zero-async hook CLI:** `delphin-notify` is a synchronous Rust CLI talking over a Unix domain socket (`crates/ipc`) so agent lifecycle hooks add near-zero latency.
 > - **Memory measurements (`footprint`):** ~152 MB physical footprint (~116 MB RSS, 27 MB `Malloc Small` Rust heap, ~107 MB macOS Metal/IOSurface floor). Closing tabs drains GPU textures via `window.drop_image` and calls `malloc_zone_pressure_relief`.
 >
 > Repo & benchmarks: https://github.com/nvmdav1d/Delphin
@@ -75,7 +75,7 @@ Delphin: A 9.9 MB native macOS GPU terminal built with Rust, GPUI, and alacritty
 
 **Tweet 1 (attach `assets/demo.gif` or `.mp4`):**
 ```
-I built Delphin — a 9.9 MB native macOS GPU terminal in Rust + GPUI for running coding agents in parallel.
+I built Delphin — a native macOS Metal GPU terminal in Rust + GPUI for running coding agents in parallel.
 
 • Live 5h quota & context-window bar
 • ⌘⇧J jumps straight to whichever agent is waiting for approval
@@ -100,7 +100,7 @@ Repo + DMG + benchmarks: https://github.com/nvmdav1d/Delphin
 
 ### `awesome-macos` (Terminal / Developer Tools)
 ```markdown
-- [Delphin](https://github.com/nvmdav1d/Delphin) - 9.9 MB native Metal GPU terminal in Rust/GPUI built for parallel coding agents, live 5-hour quota tracking, and inline media. (Free, Open Source)
+- [Delphin](https://github.com/nvmdav1d/Delphin) - Native Metal GPU terminal in Rust/GPUI (~0% idle CPU) built for parallel coding agents, live 5-hour quota tracking, and inline media. (Free, Open Source)
 ```
 
 ### `awesome-rust` (Applications / Terminal Emulators)

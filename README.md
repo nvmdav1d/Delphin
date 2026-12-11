@@ -1,6 +1,6 @@
 # Delphin
 
-**A 9.9 MB native macOS GPU terminal written in Rust + GPUI (`~0%` idle CPU) built for parallel coding agents** — Antigravity (`agy`), Claude Code, Codex, Gemini CLI, and OpenCode.
+**A native macOS Metal GPU terminal written in Rust + GPUI (`~0%` idle CPU) built for parallel coding agents** — Antigravity (`agy`), Claude Code, Codex, Gemini CLI, and OpenCode.
 
 **[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download DMG (`Delphin-macos-arm64.dmg`)](https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg)** · **[All Releases](https://github.com/nvmdav1d/Delphin/releases)**
 
@@ -30,14 +30,13 @@ Download [`Delphin-macos-arm64.dmg`](https://github.com/nvmdav1d/Delphin/release
 
 - **Live 5-Hour Quota & Context-Window Tracking:** Monitor your 5-hour subscription limit remaining, reset countdown, weekly quota, and live context-window fill for **Antigravity (`agy`)**, **Claude Code**, and **OpenCode** directly in the statusbar and sidebar—plus one-click session resume.
 - **`⌘⇧J` Jump to Waiting Agent + Native Alerts:** Automatic process-group & hook detection (`delphin-notify`) shows live tool badges, updates the Dock badge, fires native click-to-focus notifications, and lets you jump straight to whichever agent is waiting for approval with `⌘⇧J`.
-- **9.9 MB Metal-Accelerated Rust/GPUI Footprint:** Zero Electron or WebView overhead—damage-driven Metal rendering keeps idle CPU at `~0%`, with a `~116 MB` RSS (`~152 MB` physical footprint) and a **27 MB** Rust heap.
+- **Metal-Accelerated Rust/GPUI Performance:** Zero Electron or WebView overhead—damage-driven Metal rendering keeps idle CPU at `~0%`, with a `~116 MB` RSS (`~152 MB` physical footprint) and a **27 MB** Rust heap.
 
 ## Why Delphin? (Comparison vs. iTerm2 & macOS Terminal.app)
 
 | Category | **Delphin** | **iTerm2** | **macOS Terminal.app** |
 | --- | --- | --- | --- |
 | **Rendering Engine** | Metal GPU via Rust + GPUI (`alacritty_terminal`) | Metal (optional) / Objective-C AppKit | CoreGraphics (CPU) |
-| **App Bundle Size** | **9.9 MB** (`delphin` 7.7 MB + `delphin-notify` 540 KB + `icon.icns` 1.7 MB + Finder ext) | **194 MB** | **3.5 MB** (built-in) |
 | **Idle CPU Usage** | **~0%** (damage-driven wakeups; GIF ticker sleeps when idle) | Low (timer/poll overhead with badges & statusbar) | ~0% |
 | **Text Shaping Optimization** | Batched `ShapedLine` runs + trailing-space trim + reused scratch buffers | Glyph atlas caching | Standard CoreText per line |
 | **Ligatures & Font Zoom** | Native ligatures + live per-window zoom (`⌘=`/`⌘-`/`⌘0`) | Yes | No ligatures |
@@ -55,11 +54,10 @@ Download [`Delphin-macos-arm64.dmg`](https://github.com/nvmdav1d/Delphin/release
 
 ## Memory Usage & Footprint Benchmark
 
-Measured directly on **Apple M3 (macOS 27.2.1)** using `du -sh`, `ps -o rss`, and macOS `footprint` (the same physical-footprint metric shown in Activity Monitor's Memory column):
+Measured directly on **Apple M3 (macOS 27.2.1)** using `ps -o rss` and macOS `footprint` (the same physical-footprint metric shown in Activity Monitor's Memory column):
 
 | Metric | **Delphin** (1 tab / 7 tabs) | **macOS Terminal.app** (CPU) | **iTerm2** |
 | --- | --- | --- | --- |
-| **App Bundle on Disk** | **9.9 MB** (`~19.6×` smaller than iTerm2) | 3.5 MB | 194 MB |
 | **Physical Footprint (`footprint`)** | **~152 MB** (Metal surfaces + heap) | 123 MB | ~150–300 MB\* |
 | **Resident Memory (RSS)** | **~116 MB** (`ps -o rss`) | ~40 MB | ~120–250 MB\* |
 | **Rust Heap (`Malloc Small`)** | **27 MB** | — | — |
@@ -85,11 +83,11 @@ footprint "$PID" | head -n 16
 
 ## Performance & Architecture Highlights
 
-- **9.9 MB native app bundle**: Compiled Rust (`delphin` 7.7 MB + `delphin-notify` 540 KB) with Metal GPU rendering via GPUI — no Electron, Chromium, or WebView overhead.
+- **Pure native Rust + Metal**: Compiled Rust with Metal GPU rendering via GPUI and `alacritty_terminal` — no Electron, Chromium, or WebView overhead.
 - **Damage-driven rendering (~0% idle CPU)**: Frames are only repainted on coalesced PTY `Wakeup` events or user input, with a per-row `ShapedLine` cache to avoid redraw storms. Animated GIF playback uses a channel-driven ticker that sleeps completely whenever no animated GIF is visible on screen.
 - **Fast text shaping**: Invisible trailing spaces on terminal rows are trimmed (with `TextRun` bounds adjusted) before CoreText `shape_line`, and `PrepaintScratch` reuses row buffers across frames to avoid per-frame reallocations.
 - **Zero-overhead hot paths**: `HOME`/`USER` lookups, bundled themes (`OnceLock`), `Config`, and normalized keybind strings are cached (no per-frame env syscalls or TOML re-parses), while hardware, `proc_pidpath`, git worktree, and custom shell widget polling all run off the UI thread.
-- **Instant hook CLI (`delphin-notify`)**: A 523 KB synchronous Rust binary with no async runtime, keeping coding-agent hook latency near zero and acting as a no-op outside Delphin.
+- **Instant hook CLI (`delphin-notify`)**: A synchronous Rust CLI with no async runtime, keeping coding-agent hook latency near zero over a Unix domain socket and acting as a no-op outside Delphin.
 - **Incremental transcript tracking**: `agy` usage parsing seeks from the last byte offset of `transcript.jsonl` rather than re-reading full logs, while live 5-hour quota checks run off the UI thread.
 
 ## Features

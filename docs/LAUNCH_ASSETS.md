@@ -44,7 +44,7 @@ Upload under **GitHub Repo → Settings → General → Social preview → Edit 
 - **Left Column (42% width, padded `72px`):**
   - **App Icon:** `bundle/icon.icns` exported at `72×72px`
   - **Headline:** `Delphin` (SF Pro Display Bold, `56px`, `#F8FAFC`)
-  - **Subhead:** `9.9 MB Native Mac Terminal for Coding Agents` (SF Pro Text Medium, `24px`, `#94A3B8`)
+  - **Subhead:** `Native Metal GPU Mac Terminal for Coding Agents` (SF Pro Text Medium, `24px`, `#94A3B8`)
   - **3 Pill Badges:** `Rust + GPUI (Metal)` · `~0% Idle CPU` · `Live 5h Quota & ⌘⇧J`
 - **Right Column (58% width):**
   - Angled or straight floating Delphin window (`tokyo-night` theme) showing:
