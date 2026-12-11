@@ -389,7 +389,7 @@ function runCommand(raw) {
   } else if (lower === "footprint") {
     tab.lines.push(
       `delphin [arm64]: <span class="dp-c-teal">~152 MB</span> physical footprint · <span class="dp-c-teal">~116 MB</span> RSS`,
-      `  Rust Heap: <span class="dp-c-green">27 MB</span> · Metal GPU: <span class="dp-c-muted">~107 MB</span> · App Bundle: <span class="dp-c-green">9.9 MB</span>`
+      `  Rust Heap: <span class="dp-c-green">27 MB</span> · Metal GPU: <span class="dp-c-muted">~107 MB</span> · Idle CPU: <span class="dp-c-green">~0%</span>`
     );
   } else if (lower === "theme") {
     cycleTheme();
@@ -529,15 +529,6 @@ document.getElementById("delphin-app")?.addEventListener("keydown", (e) => {
 // Benchmarks & Copy Buttons
 // =========================================================================
 const BENCHMARKS = {
-  bundle: {
-    caption:
-      "Delphin is a tiny 9.9 MB download (19.6× smaller than iTerm2), so it downloads and opens in seconds.",
-    items: [
-      { label: "Delphin (Native Mac App)", value: "9.9 MB", pct: 5.1, delphin: true },
-      { label: "macOS Terminal.app (Built-in)", value: "3.5 MB", pct: 2.0, delphin: false },
-      { label: "iTerm2", value: "194 MB", pct: 100, delphin: false },
-    ],
-  },
   footprint: {
     caption:
       "Measured on Apple M3 (macOS 27.2.1): ~152 MB physical footprint (~116 MB RSS), leaving plenty of RAM free for builds and AI assistants.",
@@ -636,7 +627,7 @@ document.querySelectorAll(".copy-btn").forEach((btn) => {
 });
 
 renderDelphin();
-renderBenchmark("bundle");
+renderBenchmark("footprint");
 window.addEventListener("load", () => {
   moveSegmentedIndicator(document.querySelector(".seg-btn.active"));
 });

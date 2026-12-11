@@ -6,7 +6,7 @@
   <title>Delphin: The Fast, Light Mac Terminal for AI Coding</title>
   <meta
     name="description"
-    content="A 9.9 MB Mac terminal built for coding with Antigravity, Claude Code, and OpenCode. Fast startup, low memory, one-click session resume, and live 5-hour limits."
+    content="A native Metal GPU Mac terminal built in Rust + GPUI for coding with Antigravity, Claude Code, and OpenCode. ~0% idle CPU, low memory, one-click session resume, and live 5-hour limits."
   />
   <link rel="icon" type="image/png" href="assets/delphin-icon.png" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -79,7 +79,7 @@
         </h1>
 
         <p class="hero-subtitle anim-enter" style="--d: 140ms">
-          Only <strong>9.9 MB</strong>, opens in an instant, and stays light on memory. Jump back
+          Built in <strong>Rust + Metal</strong> for instant startup, ~0% idle CPU, and low memory. Jump back
           into past AI coding sessions in one click, watch your 5-hour limit at a glance, and get
           notified when an assistant finishes or needs you.
         </p>
@@ -112,7 +112,7 @@
         <div class="hero-meta anim-enter" style="--d: 250ms">
           <span>v0.1.0 for Apple Silicon</span>
           <span class="meta-sep">·</span>
-          <span>9.9 MB App Bundle</span>
+          <span>Metal GPU via Rust + GPUI</span>
           <span class="meta-sep">·</span>
           <span>Guided First-Launch Setup</span>
           <span class="meta-sep">·</span>
@@ -220,9 +220,9 @@
     <section class="metrics-band" aria-label="Headline performance metrics">
       <div class="container metrics-grid">
         <div class="metric-item">
-          <div class="metric-num">9.9 MB</div>
-          <div class="metric-title">App Bundle on Disk</div>
-          <p class="metric-sub">19.6× smaller than iTerm2 (194 MB)</p>
+          <div class="metric-num">Metal</div>
+          <div class="metric-title">GPU-Accelerated GPUI</div>
+          <p class="metric-sub">CoreText shaping &amp; reused scratch buffers</p>
         </div>
         <div class="metric-item">
           <div class="metric-num">~0%</div>
@@ -278,7 +278,7 @@
           <h2>Starts fast.<br /><em>Stays light on your Mac.</em></h2>
           <p>
             Tested on Apple M3 (macOS 27.2.1) with Activity Monitor's <code>footprint</code> metric.
-            Delphin stays tiny on disk and memory so your Mac stays cool while running builds and AI
+            Delphin keeps memory lean and idle CPU near zero so your Mac stays cool while running builds and AI
             coding tools.
           </p>
         </div>
@@ -288,10 +288,7 @@
             <div class="bench-header">
               <div class="segmented" role="tablist" aria-label="Benchmark category">
                 <div class="segmented-indicator" id="seg-indicator" aria-hidden="true"></div>
-                <button class="seg-btn active" role="tab" aria-selected="true" data-metric="bundle">
-                  Bundle Size
-                </button>
-                <button class="seg-btn" role="tab" aria-selected="false" data-metric="footprint">
+                <button class="seg-btn active" role="tab" aria-selected="true" data-metric="footprint">
                   Memory Footprint
                 </button>
                 <button class="seg-btn" role="tab" aria-selected="false" data-metric="tabs">
@@ -366,12 +363,6 @@ footprint "$PID" | head -n 16</code></pre>
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td>App Bundle Size</td>
-                <td class="col-hl"><strong>9.9 MB</strong> (19.6× smaller)</td>
-                <td>194 MB</td>
-                <td>3.5 MB (built-in)</td>
-              </tr>
               <tr>
                 <td>Memory Usage</td>
                 <td class="col-hl"><strong>~116 MB</strong> RSS · <strong>~152 MB</strong> footprint</td>
@@ -487,7 +478,7 @@ footprint "$PID" | head -n 16</code></pre>
             <div>
               <h3>Fast Startup &amp; Low Memory</h3>
               <p>
-                At just 9.9 MB and ~116 MB RSS (~152 MB footprint), Delphin opens instantly and uses near-zero CPU
+                Powered by native Rust + Metal with ~116 MB RSS (~152 MB footprint), Delphin opens instantly and uses near-zero CPU
                 when idle, leaving plenty of room for local servers, Docker, and AI tools.
               </p>
             </div>
