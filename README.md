@@ -1,8 +1,36 @@
 # Delphin
 
-A native macOS GPU-accelerated terminal emulator written in Rust with [GPUI](https://www.gpui.rs/) and `alacritty_terminal`, built for multi-window workflows, coding agents, and inline media.
+**A 9.9 MB native macOS GPU terminal written in Rust + GPUI (`~0%` idle CPU) built for parallel coding agents** — Antigravity (`agy`), Claude Code, Codex, Gemini CLI, and OpenCode.
 
-**[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download Latest Release (`Delphin-macos-arm64.dmg`)](https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg)**
+**[Website](https://nvmdav1d.github.io/Delphin/)** · **[Download DMG (`Delphin-macos-arm64.dmg`)](https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg)** · **[All Releases](https://github.com/nvmdav1d/Delphin/releases)**
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Delphin Agent Workflow Demo" width="840" />
+</p>
+
+## Installation (Apple Silicon · macOS 13+)
+
+**Homebrew (recommended):**
+
+```sh
+brew install --cask nvmdav1d/tap/delphin
+```
+
+**Direct Download:**
+
+Download [`Delphin-macos-arm64.dmg`](https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg), open it, and drag **Delphin.app** into **Applications**.
+
+> [!NOTE]
+> **Gatekeeper (Ad-Hoc Signed Beta):** Delphin is currently ad-hoc signed rather than Apple Developer notarized. If macOS blocks the first launch, clear the quarantine attribute once:
+> ```sh
+> xattr -cr /Applications/Delphin.app
+> ```
+
+### Why Developers Switch to Delphin
+
+- **Live 5-Hour Quota & Context-Window Tracking:** Monitor your 5-hour subscription limit remaining, reset countdown, weekly quota, and live context-window fill for **Antigravity (`agy`)**, **Claude Code**, and **OpenCode** directly in the statusbar and sidebar—plus one-click session resume.
+- **`⌘⇧J` Jump to Waiting Agent + Native Alerts:** Automatic process-group & hook detection (`delphin-notify`) shows live tool badges, updates the Dock badge, fires native click-to-focus notifications, and lets you jump straight to whichever agent is waiting for approval with `⌘⇧J`.
+- **9.9 MB Metal-Accelerated Rust/GPUI Footprint:** Zero Electron or WebView overhead—damage-driven Metal rendering keeps idle CPU at `~0%`, with a `~116 MB` RSS (`~152 MB` physical footprint) and a **27 MB** Rust heap.
 
 ## Why Delphin? (Comparison vs. iTerm2 & macOS Terminal.app)
 

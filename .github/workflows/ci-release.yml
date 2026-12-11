@@ -41,6 +41,14 @@ jobs:
           sh ./scripts/bundle-macos.sh
           sh ./scripts/package-dmg.sh Delphin-macos-arm64.dmg
           ditto -c -k --sequesterRsrc --keepParent target/release/Delphin.app Delphin-macos-arm64.zip
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER="${TAG#v}"
+          else
+            TAG="latest"
+            VER="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
+          fi
+          sh ./scripts/update-homebrew-cask.sh "$VER" Delphin-macos-arm64.dmg "$TAG"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -49,6 +57,7 @@ jobs:
           path: |
             Delphin-macos-arm64.dmg
             Delphin-macos-arm64.zip
+            Casks/delphin.rb
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
