@@ -129,9 +129,22 @@ pub fn detect_installed_targets(home: &Path) -> Vec<HookTarget> {
 }
 
 fn command_exists(bin: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
+    if std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
-    })
+    }) {
+        return true;
+    }
+    let mut extra_dirs = vec![
+        PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        extra_dirs.push(home.join(".local/bin"));
+        extra_dirs.push(home.join(".cargo/bin"));
+        extra_dirs.push(home.join(".npm-global/bin"));
+    }
+    extra_dirs.into_iter().any(|dir| dir.join(bin).is_file())
 }
 
 /// Install hooks for all detected agents (idempotent; creates `*.delphin-bak` before first edit).
@@ -282,6 +295,7 @@ fn install_nested_json_hooks(
 
         let mut found = false;
         for entry in arr.iter_mut() {
+            let mut matched_delphin = false;
             if let Some(inner) = entry.get_mut("hooks").and_then(Value::as_array_mut) {
                 for hook in inner.iter_mut() {
                     if let Some(existing_cmd) = hook.get("command").and_then(Value::as_str)
@@ -289,6 +303,7 @@ fn install_nested_json_hooks(
                         && existing_cmd.contains(&marker_cmd)
                     {
                         found = true;
+                        matched_delphin = true;
                         if existing_cmd != cmd
                             && let Some(obj) = hook.as_object_mut()
                         {
@@ -302,10 +317,17 @@ fn install_nested_json_hooks(
                     found = true;
                 }
             }
+            // Repair older Delphin entries that wrote `"matcher": ""` (invalid on Claude
+            // non-matcher events like Stop / UserPromptSubmit / SessionStart / SessionEnd).
+            if matched_delphin
+                && let Some(obj) = entry.as_object_mut()
+                && obj.get("matcher").and_then(Value::as_str) == Some("")
+            {
+                obj.remove("matcher");
+            }
         }
         if !found {
             arr.push(json!({
-                "matcher": "",
                 "hooks": [{ "type": "command", "command": cmd }]
             }));
         }
