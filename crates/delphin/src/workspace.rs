@@ -2271,8 +2271,7 @@ impl Workspace {
             ),
             _ => format!("Help me understand or act on this command output:\n\n{trimmed}"),
         };
-        let escaped = prompt.replace('\'', "'\\''");
-        let cmd = format!("agy '{escaped}'");
+        let cmd = format!("agy {}", shell_quote(&prompt));
         self.split_active(SplitAxis::Vertical, Some(cmd), window, cx);
         self.show_toast("Sent command output to agy".to_string(), cx);
     }
@@ -2512,19 +2511,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.overlay = None;
-        let shell_quote = |raw: &str| -> String {
+        let clean_quote = |raw: &str| -> String {
             let clean: String = raw
                 .chars()
                 .filter(|c| !matches!(c, '\0' | '\r' | '\n'))
                 .collect();
-            format!("'{}'", clean.replace('\'', "'\\''"))
+            shell_quote(&clean)
         };
         let cmd = match (agent, conversation_id) {
-            (AgentKind::Agy, Some(id)) => format!("agy --resume {}", shell_quote(id)),
+            (AgentKind::Agy, Some(id)) => format!("agy --resume {}", clean_quote(id)),
             (AgentKind::Agy, None) => "agy --continue".to_string(),
-            (AgentKind::Claude, Some(id)) => format!("claude --resume {}", shell_quote(id)),
+            (AgentKind::Claude, Some(id)) => format!("claude --resume {}", clean_quote(id)),
             (AgentKind::Claude, None) => "claude --continue".to_string(),
-            (AgentKind::Opencode, Some(id)) => format!("opencode -s {}", shell_quote(id)),
+            (AgentKind::Opencode, Some(id)) => format!("opencode -s {}", clean_quote(id)),
             (AgentKind::Opencode, None) => "opencode -c".to_string(),
             (AgentKind::Gemini, _) => "gemini --resume".to_string(),
             (AgentKind::Codex, _) => "codex".to_string(),
@@ -7284,5 +7283,33 @@ fn format_ago(updated_unix_secs: u64) -> String {
         format!("{}h ago", diff / 3600)
     } else {
         format!("{}d ago", diff / 86_400)
+    }
+}
+
+/// Single-quote `raw` so it is literal in both POSIX shells (sh/bash/zsh) and fish.
+/// Fish treats `\` as an escape inside `'...'`, so both `'` and `\` are moved outside quotes.
+fn shell_quote(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        match ch {
+            '\'' => out.push_str("'\\''"),
+            '\\' => out.push_str("'\\\\'"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_quote;
+
+    #[test]
+    fn shell_quote_is_safe_in_posix_and_fish() {
+        assert_eq!(shell_quote("abc-123"), "'abc-123'");
+        assert_eq!(shell_quote(r"a\'; some-command; #"), r"'a'\\''\''; some-command; #'");
+        assert_eq!(shell_quote(r"\'\"), r"''\\''\'''\\''");
     }
 }

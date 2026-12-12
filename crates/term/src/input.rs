@@ -144,25 +144,33 @@ pub fn encode_keystroke(
 
 /// Encode pasted text, wrapping in bracketed paste markers when enabled.
 pub fn encode_paste(text: &str, mode: TermMode) -> Vec<u8> {
-    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    // Strip ESC and other control characters (except tab and CR/LF) from untrusted
+    // clipboard text so nested/crafted escape sequences cannot break out of bracketed paste
+    // or inject control codes.
+    let mut sanitized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                sanitized.push('\r');
+            }
+            '\n' => sanitized.push('\r'),
+            '\t' => sanitized.push('\t'),
+            c if c.is_control() => {}
+            c => sanitized.push(c),
+        }
+    }
     if mode.contains(TermMode::BRACKETED_PASTE) {
-        // Strip bracketed-paste escape markers from untrusted clipboard text to prevent injection.
-        let safe = if normalized.contains("\x1b[201~") || normalized.contains("\x1b[200~") {
-            std::borrow::Cow::Owned(
-                normalized
-                    .replace("\x1b[201~", "")
-                    .replace("\x1b[200~", ""),
-            )
-        } else {
-            std::borrow::Cow::Borrowed(normalized.as_str())
-        };
-        let mut out = Vec::with_capacity(safe.len() + 12);
+        let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
-        out.extend_from_slice(safe.as_bytes());
+        out.extend_from_slice(sanitized.as_bytes());
         out.extend_from_slice(b"\x1b[201~");
         out
     } else {
-        normalized.into_bytes()
+        sanitized.into_bytes()
     }
 }
 
@@ -369,6 +377,29 @@ mod tests {
         assert_eq!(
             encode_paste("a\nb", TermMode::BRACKETED_PASTE),
             b"\x1b[200~a\rb\x1b[201~".to_vec()
+        );
+        assert_eq!(
+            encode_paste("a\r\nb\tc", TermMode::BRACKETED_PASTE),
+            b"\x1b[200~a\rb\tc\x1b[201~".to_vec()
+        );
+    }
+
+    #[test]
+    fn encode_paste_strips_esc_and_control_chars() {
+        // Nested bracketed-paste marker that previously collapsed back into ESC[201~
+        let nested = "\x1b[20\x1b[201~1~rm -rf /";
+        let encoded = encode_paste(nested, TermMode::BRACKETED_PASTE);
+        assert_eq!(encoded, b"\x1b[200~[20[201~1~rm -rf /\x1b[201~".to_vec());
+
+        // C0 controls (except tab/CR/LF), DEL, and C1 controls (e.g. U+009B CSI) are stripped
+        let controls = "hi\x00\x03\x07\x1b[31m\x7f\u{009b}201~\tthere\n";
+        assert_eq!(
+            encode_paste(controls, TermMode::BRACKETED_PASTE),
+            b"\x1b[200~hi[31m201~\tthere\r\x1b[201~".to_vec()
+        );
+        assert_eq!(
+            encode_paste(controls, TermMode::empty()),
+            b"hi[31m201~\tthere\r".to_vec()
         );
     }
 

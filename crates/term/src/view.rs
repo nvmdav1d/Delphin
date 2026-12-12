@@ -1511,10 +1511,21 @@ fn open_file_in_editor(path: &std::path::Path, line: Option<usize>, col: Option<
     }
 }
 
+/// Single-quote a path so it is literal in both POSIX shells (sh/bash/zsh) and fish.
+/// Fish treats `\` as an escape inside `'...'`, so both `'` and `\` are moved outside quotes.
 fn shell_escape_path(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
-    let escaped = raw.replace('\'', "'\\''");
-    format!("'{escaped}'")
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('\'');
+    for ch in raw.chars() {
+        match ch {
+            '\'' => out.push_str("'\\''"),
+            '\\' => out.push_str("'\\\\'"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// Hash font & palette parameters that affect shaped row appearance and cell colors.
@@ -1563,4 +1574,21 @@ fn hash_shaped_row(style_key: u64, text: &str, runs: &[TextRun]) -> u64 {
         r.strikethrough.is_some().hash(&mut h);
     }
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_escape_path;
+    use std::path::Path;
+
+    #[test]
+    fn shell_escape_path_is_safe_in_posix_and_fish() {
+        assert_eq!(shell_escape_path(Path::new("/tmp/plain.txt")), "'/tmp/plain.txt'");
+        assert_eq!(shell_escape_path(Path::new("a'b")), r"'a'\''b'");
+        assert_eq!(shell_escape_path(Path::new(r"a\b")), r"'a'\\'b'");
+        assert_eq!(
+            shell_escape_path(Path::new(r"a\'; some-command; #")),
+            r"'a'\\''\''; some-command; #'"
+        );
+    }
 }
