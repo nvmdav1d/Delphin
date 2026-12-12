@@ -324,51 +324,21 @@ impl WidgetManager {
                 .name("delphin-widget".into())
                 .stack_size(128 * 1024)
                 .spawn(move || {
-                    let mut proc = widget_shell_command(&cmd, cwd.as_deref());
-                    match proc.output() {
-                        Ok(out) => {
-                            let stdout = String::from_utf8_lossy(&out.stdout);
-                            let val = parse_command_output(&stdout).unwrap_or_else(|| {
-                                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                                if !out.status.success() {
-                                    let msg = if stderr.is_empty() {
-                                        format!("Exit {}", out.status.code().unwrap_or(1))
-                                    } else {
-                                        stderr
-                                    };
-                                    WidgetValue {
-                                        text: "err".to_string(),
-                                        detail: Some(msg.clone()),
-                                        percent: None,
-                                        color: Some(delphin_term::hex(0xf38ba8)),
-                                        lines: vec![msg],
-                                    }
-                                } else {
-                                    WidgetValue {
-                                        text: "--".to_string(),
-                                        detail: Some("No output".to_string()),
-                                        percent: None,
-                                        color: None,
-                                        lines: vec!["No output".to_string()],
-                                    }
-                                }
-                            });
-                            let _ = tx.try_send((id.clone(), val));
-                        }
-                        Err(err) => {
-                            let msg = format!("Failed to run command: {err}");
-                            let _ = tx.try_send((
-                                id.clone(),
-                                WidgetValue {
-                                    text: "err".to_string(),
-                                    detail: Some(msg.clone()),
-                                    percent: None,
-                                    color: Some(delphin_term::hex(0xf38ba8)),
-                                    lines: vec![msg],
-                                },
-                            ));
-                        }
-                    }
+                    let val = match execute_widget_command(&cmd, cwd.as_deref(), Duration::from_secs(5)) {
+                        Ok(val) => val,
+                        Err(msg) => WidgetValue {
+                            text: if msg == "No output" { "--" } else { "err" }.to_string(),
+                            detail: Some(msg.clone()),
+                            percent: None,
+                            color: if msg == "No output" {
+                                None
+                            } else {
+                                Some(delphin_term::hex(0xf38ba8))
+                            },
+                            lines: vec![msg],
+                        },
+                    };
+                    let _ = tx.try_send((id.clone(), val));
                     if let Ok(mut set) = inflight.lock() {
                         set.remove(&id);
                     }
@@ -620,23 +590,82 @@ fn widget_shell_command(cmd: &str, cwd: Option<&str>) -> std::process::Command {
     proc
 }
 
-/// Run a custom widget shell command once synchronously (call on a background thread for live preview).
-pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetValue, String> {
+/// Execute a custom widget shell command with a hard timeout so non-exiting
+/// commands (e.g., `lavat`, `top`, `tail -f`) cannot wedge the widget or leak threads.
+fn execute_widget_command(
+    cmd: &str,
+    cwd: Option<&str>,
+    timeout: Duration,
+) -> Result<WidgetValue, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    const MAX_WIDGET_BYTES: u64 = 256 * 1024;
     let mut proc = widget_shell_command(cmd, cwd);
-    let out = proc.output().map_err(|e| format!("Failed to run: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    proc.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = proc.spawn().map_err(|e| format!("Failed to run: {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let (status, stdout_bytes, stderr_bytes) = std::thread::scope(|s| {
+        let out_handle = s.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(out) = stdout_pipe {
+                let _ = out.take(MAX_WIDGET_BYTES).read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_handle = s.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(err) = stderr_pipe {
+                let _ = err.take(MAX_WIDGET_BYTES).read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let start = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Err(format!("Timed out after {}s", timeout.as_secs()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => break Err(format!("Wait error: {e}")),
+            }
+        };
+
+        let stdout_bytes = out_handle.join().unwrap_or_default();
+        let stderr_bytes = err_handle.join().unwrap_or_default();
+        (status, stdout_bytes, stderr_bytes)
+    });
+
+    let status = status?;
+    let stdout = String::from_utf8_lossy(&stdout_bytes);
     if let Some(val) = parse_command_output(&stdout) {
         return Ok(val);
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = String::from_utf8_lossy(&stderr_bytes);
     let err_line = stderr.lines().next().unwrap_or("").trim();
     if !err_line.is_empty() {
         Err(err_line.to_string())
-    } else if !out.status.success() {
-        Err(format!("Exited with status {}", out.status))
+    } else if !status.success() {
+        Err(format!("Exit {}", status.code().unwrap_or(1)))
     } else {
-        Err("Command produced no output".to_string())
+        Err("No output".to_string())
     }
+}
+
+/// Run a custom widget shell command once synchronously (call on a background thread for live preview).
+pub fn run_widget_command_once(cmd: &str, cwd: Option<&str>) -> Result<WidgetValue, String> {
+    execute_widget_command(cmd, cwd, Duration::from_secs(5))
 }
 
 /// Walk up from `dir` to find `.git/HEAD` (or `.git` worktree file) and return `(branch_or_sha, repo_root)`.

@@ -256,17 +256,24 @@ fn main() {
         })
         .detach();
 
-        // Lightweight ~120ms spinner tick that only notifies when an agent is actively working.
+        // Lightweight 120ms spinner tick while an agent is active; backs off to 1s when idle.
         cx.spawn(async move |cx| {
             loop {
-                smol::Timer::after(Duration::from_millis(120)).await;
+                let mut active = false;
                 cx.update(|cx| {
                     if cx.global::<AppState>().any_agent_active() {
+                        active = true;
                         let app = cx.global_mut::<AppState>();
                         app.spinner_tick = (app.spinner_tick + 1) % 10;
                         notify_all_workspaces(cx);
                     }
                 });
+                let wait = if active {
+                    Duration::from_millis(120)
+                } else {
+                    Duration::from_millis(1000)
+                };
+                smol::Timer::after(wait).await;
             }
         })
         .detach();
@@ -300,7 +307,7 @@ fn parse_open_url(url: &str) -> Option<FinderServiceRequest> {
         let (host, query) = rest.split_once('?').unwrap_or((rest, ""));
         for pair in query.split('&') {
             if let Some(val) = pair.strip_prefix("dir=") {
-                let decoded = percent_decode_path(&val.replace('+', " "));
+                let decoded = delphin_term::osc::percent_decode(&val.replace('+', " "));
                 if let Some(dir) = normalize_finder_dir(&decoded) {
                     return Some(if host.eq_ignore_ascii_case("new-window") {
                         FinderServiceRequest::NewWindow(dir)
@@ -314,28 +321,8 @@ fn parse_open_url(url: &str) -> Option<FinderServiceRequest> {
     }
 
     let raw = url.strip_prefix("file://").unwrap_or(url);
-    let decoded = percent_decode_path(raw);
+    let decoded = delphin_term::osc::percent_decode(raw);
     normalize_finder_dir(&decoded).map(FinderServiceRequest::OpenTab)
-}
-
-fn percent_decode_path(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex, 16)
-        {
-            out.push(val);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -365,5 +352,25 @@ mod tests {
         let opts_default = parse_launch_options(["delphin"], Some("0"));
         assert!(!opts_default.force_onboarding);
         assert_eq!(opts_default.config_dir, None);
+    }
+
+    #[test]
+    fn parses_delphin_open_and_new_window_urls() {
+        let tmp = std::env::temp_dir();
+        let tmp_str = tmp.to_string_lossy();
+        let encoded = tmp_str.replace(' ', "%20");
+        let open_url = format!("delphin://open?dir={encoded}");
+        let new_win_url = format!("delphin://new-window?dir={encoded}");
+
+        assert!(matches!(
+            parse_open_url(&open_url),
+            Some(FinderServiceRequest::OpenTab(_))
+        ));
+        assert!(matches!(
+            parse_open_url(&new_win_url),
+            Some(FinderServiceRequest::NewWindow(_))
+        ));
+        assert!(parse_open_url("delphin://open").is_none());
+        assert!(parse_open_url("delphin://open?dir=").is_none());
     }
 }

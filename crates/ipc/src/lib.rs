@@ -119,7 +119,8 @@ impl IpcServer {
         let listener =
             UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
         #[cfg(unix)]
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting permissions on {}", path.display()))?;
 
         let (tx, rx) = smol::channel::bounded(4096);
         let (shutdown_tx, shutdown_rx) = smol::channel::bounded(1);

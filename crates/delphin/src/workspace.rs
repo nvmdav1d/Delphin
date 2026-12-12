@@ -2512,12 +2512,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.overlay = None;
+        let shell_quote = |raw: &str| -> String {
+            let clean: String = raw
+                .chars()
+                .filter(|c| !matches!(c, '\0' | '\r' | '\n'))
+                .collect();
+            format!("'{}'", clean.replace('\'', "'\\''"))
+        };
         let cmd = match (agent, conversation_id) {
-            (AgentKind::Agy, Some(id)) => format!("agy --resume {id}"),
+            (AgentKind::Agy, Some(id)) => format!("agy --resume {}", shell_quote(id)),
             (AgentKind::Agy, None) => "agy --continue".to_string(),
-            (AgentKind::Claude, Some(id)) => format!("claude --resume {id}"),
+            (AgentKind::Claude, Some(id)) => format!("claude --resume {}", shell_quote(id)),
             (AgentKind::Claude, None) => "claude --continue".to_string(),
-            (AgentKind::Opencode, Some(id)) => format!("opencode -s {id}"),
+            (AgentKind::Opencode, Some(id)) => format!("opencode -s {}", shell_quote(id)),
             (AgentKind::Opencode, None) => "opencode -c".to_string(),
             (AgentKind::Gemini, _) => "gemini --resume".to_string(),
             (AgentKind::Codex, _) => "codex".to_string(),

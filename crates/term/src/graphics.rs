@@ -564,7 +564,17 @@ impl KittyAssembler {
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
-    let meta = std::fs::metadata(path).with_context(|| format!("stat kitty file {}", path.display()))?;
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("opening kitty file {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("stat kitty file {}", path.display()))?;
+    if !meta.is_file() {
+        return Err(anyhow!(
+            "kitty image path {} is not a regular file",
+            path.display()
+        ));
+    }
     if meta.len() > MAX_DECODED_IMAGE_BYTES as u64 {
         return Err(anyhow!(
             "kitty image file {} exceeds maximum size ({} bytes)",
@@ -572,7 +582,32 @@ fn read_bounded_file(path: &Path) -> Result<Vec<u8>> {
             meta.len()
         ));
     }
-    std::fs::read(path).with_context(|| format!("reading kitty file {}", path.display()))
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(1024 * 1024));
+    file.take((MAX_DECODED_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("reading kitty file {}", path.display()))?;
+    if buf.len() > MAX_DECODED_IMAGE_BYTES {
+        return Err(anyhow!(
+            "kitty image file {} exceeds maximum size",
+            path.display()
+        ));
+    }
+    Ok(buf)
+}
+
+/// Kitty spec: only delete `t=t` temp files when they live in the temp directory
+/// and carry the `tty-graphics-protocol` marker in their path.
+fn is_safe_kitty_temp_file(path: &Path) -> bool {
+    let Ok(canon_path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(canon_tmp) = std::fs::canonicalize(std::env::temp_dir()) else {
+        return false;
+    };
+    canon_path.starts_with(&canon_tmp)
+        && canon_path
+            .to_string_lossy()
+            .contains("tty-graphics-protocol")
 }
 
 fn decode_kitty_payload(params: &HashMap<String, String>, payload_b64: &[u8]) -> Result<Vec<u8>> {
@@ -608,7 +643,9 @@ fn decode_kitty_payload(params: &HashMap<String, String>, payload_b64: &[u8]) ->
             let path_str = String::from_utf8(raw).context("kitty temp path is not UTF-8")?;
             let path = Path::new(path_str.trim());
             let bytes = read_bounded_file(path);
-            let _ = std::fs::remove_file(path);
+            if is_safe_kitty_temp_file(path) {
+                let _ = std::fs::remove_file(path);
+            }
             bytes?
         }
         other => return Err(anyhow!("unsupported kitty transmission medium t={other}")),
@@ -721,5 +758,18 @@ mod tests {
             }
             _ => panic!("expected Place"),
         }
+    }
+
+    #[test]
+    fn kitty_temp_file_check_blocks_arbitrary_deletion() {
+        let normal_tmp = std::env::temp_dir().join("delphin-arbitrary-file.png");
+        std::fs::write(&normal_tmp, b"x").unwrap();
+        assert!(!is_safe_kitty_temp_file(&normal_tmp));
+        let _ = std::fs::remove_file(&normal_tmp);
+
+        let kitty_tmp = std::env::temp_dir().join("tty-graphics-protocol-1234.png");
+        std::fs::write(&kitty_tmp, b"x").unwrap();
+        assert!(is_safe_kitty_temp_file(&kitty_tmp));
+        let _ = std::fs::remove_file(&kitty_tmp);
     }
 }
