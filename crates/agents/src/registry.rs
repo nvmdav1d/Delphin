@@ -118,8 +118,10 @@ impl AgentRegistry {
                     }
                     sess.tick_idle(Duration::from_secs(6))
                 } else {
-                    self.sessions
-                        .insert(pane_id.to_string(), AgentSession::new(pane_id.to_string(), kind, cwd));
+                    self.sessions.insert(
+                        pane_id.to_string(),
+                        AgentSession::new(pane_id.to_string(), kind, cwd),
+                    );
                     true
                 }
             }

@@ -158,7 +158,10 @@ mod tests {
     #[test]
     fn normalizes_file_to_parent_dir_and_keeps_dir() {
         let tmp = std::env::temp_dir();
-        assert_eq!(normalize_finder_dir(tmp.to_str().unwrap()), Some(tmp.clone()));
+        assert_eq!(
+            normalize_finder_dir(tmp.to_str().unwrap()),
+            Some(tmp.clone())
+        );
         let file = tmp.join("delphin_finder_test_file.txt");
         let _ = std::fs::write(&file, b"ok");
         assert_eq!(normalize_finder_dir(file.to_str().unwrap()), Some(tmp));

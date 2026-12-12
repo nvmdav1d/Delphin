@@ -85,7 +85,9 @@ fn main() {
     const MAX_STDIN_BYTES: u64 = 1024 * 1024;
     let stdin_buf = if json_from_arg.is_none() && !std::io::stdin().is_terminal() {
         let mut s = String::new();
-        let _ = std::io::stdin().take(MAX_STDIN_BYTES).read_to_string(&mut s);
+        let _ = std::io::stdin()
+            .take(MAX_STDIN_BYTES)
+            .read_to_string(&mut s);
         (!s.trim().is_empty()).then_some(s)
     } else {
         None
@@ -182,7 +184,9 @@ fn print_inline_image(args: &[String]) -> Result<(), String> {
 
 fn validate_osc_param(name: &str, val: &str) -> Result<(), String> {
     if val.is_empty()
-        || val.bytes().any(|b| b < 0x20 || b == b';' || b == b':' || b == 0x7f)
+        || val
+            .bytes()
+            .any(|b| b < 0x20 || b == b';' || b == b':' || b == 0x7f)
     {
         return Err(format!("invalid {name} value"));
     }

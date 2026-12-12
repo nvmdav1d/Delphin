@@ -173,13 +173,10 @@ async fn handle_ipc_client(
     let mut skipping_overlong = false;
 
     loop {
-        let read_res = smol::future::or(
-            async { Some(stream.read(&mut read_buf).await) },
-            async {
-                smol::Timer::after(IPC_IO_TIMEOUT).await;
-                None
-            },
-        )
+        let read_res = smol::future::or(async { Some(stream.read(&mut read_buf).await) }, async {
+            smol::Timer::after(IPC_IO_TIMEOUT).await;
+            None
+        })
         .await;
 
         let n = match read_res {

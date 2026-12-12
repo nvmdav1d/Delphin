@@ -169,7 +169,8 @@ struct AgyUsageBucketRaw {
 /// Parse the JSON output from `agy usage --json`.
 pub fn parse_agy_usage_json(raw: &str, now_secs: u64) -> Result<AgyQuotaSnapshot, String> {
     let trimmed = raw.trim();
-    let env: AgyUsageEnvelope = if let Ok(parsed) = serde_json::from_str::<AgyUsageEnvelope>(trimmed)
+    let env: AgyUsageEnvelope = if let Ok(parsed) =
+        serde_json::from_str::<AgyUsageEnvelope>(trimmed)
         && parsed.command.is_some()
     {
         parsed
@@ -429,7 +430,12 @@ impl AgyUsageTracker {
                 home.join(".gemini").join("antigravity").join("brain"),
             ],
             claude_dir: Some(home.join(".claude").join("projects")),
-            opencode_db: Some(home.join(".local").join("share").join("opencode").join("opencode.db")),
+            opencode_db: Some(
+                home.join(".local")
+                    .join("share")
+                    .join("opencode")
+                    .join("opencode.db"),
+            ),
             cache: HashMap::new(),
             claude_cache: HashMap::new(),
             opencode_sessions: Vec::new(),
@@ -772,17 +778,27 @@ impl AgyUsageTracker {
         list.truncate(8);
 
         // Claude Code snapshot
-        let mut claude_recent: Vec<AgyConversationUsage> =
-            self.claude_cache.values().map(|c| c.usage.clone()).collect();
+        let mut claude_recent: Vec<AgyConversationUsage> = self
+            .claude_cache
+            .values()
+            .map(|c| c.usage.clone())
+            .collect();
         claude_recent.sort_by_key(|a| std::cmp::Reverse(a.updated_unix_secs));
         let (claude_5h, claude_24h) = rolling_window_totals(&claude_recent, now_secs);
         let claude_active = preferred_session_id
-            .and_then(|id| claude_recent.iter().find(|u| u.conversation_id == id).cloned())
+            .and_then(|id| {
+                claude_recent
+                    .iter()
+                    .find(|u| u.conversation_id == id)
+                    .cloned()
+            })
             .or_else(|| claude_recent.first().cloned());
         claude_recent.truncate(8);
         if self.claude_cache.len() > 8 {
-            let keep: std::collections::HashSet<String> =
-                claude_recent.iter().map(|u| u.conversation_id.clone()).collect();
+            let keep: std::collections::HashSet<String> = claude_recent
+                .iter()
+                .map(|u| u.conversation_id.clone())
+                .collect();
             self.claude_cache.retain(|id, _| keep.contains(id));
             self.claude_cache.shrink_to_fit();
         }
@@ -792,7 +808,12 @@ impl AgyUsageTracker {
         opencode_recent.sort_by_key(|a| std::cmp::Reverse(a.updated_unix_secs));
         let (oc_5h, oc_24h) = rolling_window_totals(&opencode_recent, now_secs);
         let opencode_active = preferred_session_id
-            .and_then(|id| opencode_recent.iter().find(|u| u.conversation_id == id).cloned())
+            .and_then(|id| {
+                opencode_recent
+                    .iter()
+                    .find(|u| u.conversation_id == id)
+                    .cloned()
+            })
             .or_else(|| opencode_recent.first().cloned());
         opencode_recent.truncate(8);
 
@@ -1123,7 +1144,8 @@ fn parse_claude_transcript_into(
 
         let maybe = line.contains("\"assistant\"")
             || line.contains("\"cost-state\"")
-            || (usage.title.is_empty() && (line.contains("\"user\"") || line.contains("\"lastPrompt\"")));
+            || (usage.title.is_empty()
+                && (line.contains("\"user\"") || line.contains("\"lastPrompt\"")));
         if !maybe {
             line.clear();
             if line.capacity() > 64 * 1024 {
@@ -1429,7 +1451,10 @@ mod tests {
         let mut tracker = AgyUsageTracker::with_brain_dir(tmp.clone());
         assert!(tracker.refresh(None));
         let snap = tracker.snapshot();
-        let active = snap.active.as_ref().expect("should detect active agy conversation");
+        let active = snap
+            .active
+            .as_ref()
+            .expect("should detect active agy conversation");
         assert_eq!(active.title, "start development");
         assert_eq!(active.model, "gemini-4-neon-medium");
         assert_eq!(active.context_tokens, 250_000);
@@ -1464,7 +1489,9 @@ mod tests {
         let snap = parse_agy_usage_json(fixture, now).expect("should parse usage json");
         assert_eq!(snap.groups.len(), 2);
 
-        let gem = snap.five_hour_for_model(Some("gemini-4-neon-medium")).unwrap();
+        let gem = snap
+            .five_hour_for_model(Some("gemini-4-neon-medium"))
+            .unwrap();
         assert_eq!(gem.id, "gemini-5h");
         assert_eq!(gem.remaining_percent(), 2);
         assert_eq!(gem.time_until_reset(now).as_deref(), Some("5m"));
@@ -1505,7 +1532,8 @@ mod tests {
         )
         .unwrap();
 
-        let u = parse_claude_transcript(&path, "sess-123", 1000).expect("should parse claude jsonl");
+        let u =
+            parse_claude_transcript(&path, "sess-123", 1000).expect("should parse claude jsonl");
         assert_eq!(u.agent, AgentKind::Claude);
         assert_eq!(u.title, "fix opencode hooks");
         assert_eq!(u.model, "claude-sonnet-5-5");
@@ -1553,7 +1581,11 @@ mod tests {
 
         // Complete the second line and verify incremental parse picks it up.
         let rest_line2 = r#","cache_read_tokens":0,"output_tokens":75}"#;
-        fs::write(&transcript, format!("{line1}\n{partial_line2}{rest_line2}\n")).unwrap();
+        fs::write(
+            &transcript,
+            format!("{line1}\n{partial_line2}{rest_line2}\n"),
+        )
+        .unwrap();
         tracker.invalidate_throttle();
         assert!(tracker.refresh(None));
         let active = tracker.snapshot().active.as_ref().unwrap();

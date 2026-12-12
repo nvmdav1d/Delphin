@@ -554,7 +554,12 @@ pub fn load_config(path: &Path) -> (Config, Option<String>) {
     let raw = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
-        Err(e) => return (Config::default(), Some(format!("Failed to read config: {e}"))),
+        Err(e) => {
+            return (
+                Config::default(),
+                Some(format!("Failed to read config: {e}")),
+            );
+        }
     };
     parse_config_str(&raw)
 }

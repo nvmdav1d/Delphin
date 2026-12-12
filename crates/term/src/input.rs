@@ -32,7 +32,11 @@ pub fn encode_keystroke(
 
     // Special named keys
     let special: Option<Vec<u8>> = match ks.key.as_str() {
-        "enter" => Some(if alt { b"\x1b\r".to_vec() } else { b"\r".to_vec() }),
+        "enter" => Some(if alt {
+            b"\x1b\r".to_vec()
+        } else {
+            b"\r".to_vec()
+        }),
         "tab" => Some(if shift {
             b"\x1b[Z".to_vec()
         } else if alt {
@@ -204,7 +208,7 @@ fn shift_us_punct(b: u8) -> Option<u8> {
 /// Mouse button code for xterm/SGR mouse reporting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseEventKind {
-    Press(u8),   // 0=left, 1=middle, 2=right
+    Press(u8), // 0=left, 1=middle, 2=right
     Release(u8),
     Drag(u8),
     ScrollUp,
@@ -327,23 +331,43 @@ mod tests {
     fn encodes_basic_and_ctrl_and_meta_keys() {
         let mode = TermMode::empty();
         assert_eq!(
-            encode_keystroke(&ks("a", Some("a"), Modifiers::default()), mode, OptionAsMeta::Left),
+            encode_keystroke(
+                &ks("a", Some("a"), Modifiers::default()),
+                mode,
+                OptionAsMeta::Left
+            ),
             Some(b"a".to_vec())
         );
         assert_eq!(
-            encode_keystroke(&ks("c", None, Modifiers::control()), mode, OptionAsMeta::Left),
+            encode_keystroke(
+                &ks("c", None, Modifiers::control()),
+                mode,
+                OptionAsMeta::Left
+            ),
             Some(vec![0x03])
         );
         assert_eq!(
-            encode_keystroke(&ks("f", Some("ƒ"), Modifiers::alt()), mode, OptionAsMeta::Left),
+            encode_keystroke(
+                &ks("f", Some("ƒ"), Modifiers::alt()),
+                mode,
+                OptionAsMeta::Left
+            ),
             Some(b"\x1bf".to_vec())
         );
         assert_eq!(
-            encode_keystroke(&ks("f", Some("ƒ"), Modifiers::alt()), mode, OptionAsMeta::None),
+            encode_keystroke(
+                &ks("f", Some("ƒ"), Modifiers::alt()),
+                mode,
+                OptionAsMeta::None
+            ),
             Some("ƒ".as_bytes().to_vec())
         );
         assert_eq!(
-            encode_keystroke(&ks("t", None, Modifiers::command()), mode, OptionAsMeta::Left),
+            encode_keystroke(
+                &ks("t", None, Modifiers::command()),
+                mode,
+                OptionAsMeta::Left
+            ),
             None
         );
     }
@@ -419,7 +443,15 @@ mod tests {
             Some(b"\x1b[<64;1;1M".to_vec())
         );
         assert_eq!(
-            encode_mouse(MouseEventKind::Press(0), 0, 0, false, false, false, TermMode::empty()),
+            encode_mouse(
+                MouseEventKind::Press(0),
+                0,
+                0,
+                false,
+                false,
+                false,
+                TermMode::empty()
+            ),
             None
         );
     }

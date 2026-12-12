@@ -21,10 +21,7 @@ pub enum OscEvent {
     /// OSC 133;D[;exit_code] — command finished.
     CommandFinished(Option<i32>),
     /// OSC 9 or OSC 777 notification.
-    Notification {
-        title: Option<String>,
-        body: String,
-    },
+    Notification { title: Option<String>, body: String },
     /// Inline image / animated GIF command (iTerm2 OSC 1337 or Kitty APC G).
     Graphics(GraphicsCommand),
 }

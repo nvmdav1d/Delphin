@@ -73,7 +73,9 @@ struct SavedTab {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 enum SavedPaneNode {
-    Leaf { cwd: Option<String> },
+    Leaf {
+        cwd: Option<String>,
+    },
     Split {
         vertical: bool,
         ratio: f32,
@@ -459,8 +461,9 @@ impl Workspace {
             ws.apply_style_to_all_panes(cx);
             window.focus(&focus, cx);
         } else {
-            let restored =
-                allow_restore && ws.config.window.restore_session && ws.restore_session_from_disk(window, cx);
+            let restored = allow_restore
+                && ws.config.window.restore_session
+                && ws.restore_session_from_disk(window, cx);
             if restored {
                 // A requested folder opens alongside the restored session.
                 if let Some(dir) = initial_cwd {
@@ -525,7 +528,11 @@ impl Workspace {
     ) -> SpawnOptions {
         let cwd = cwd
             .filter(|p| p.as_os_str() != "/" && p.exists())
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.exists()));
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.exists())
+            });
         let shell_args = match command {
             Some(cmd) => vec!["-l".to_string(), "-c".to_string(), cmd],
             None => vec!["-l".to_string()],
@@ -586,9 +593,12 @@ impl Workspace {
         });
 
         self.subscribed_panes.insert(pane_id.clone());
-        cx.subscribe(&terminal, move |ws, _term, event: &TerminalNotification, cx| {
-            ws.handle_terminal_event(&pane_id, event, cx);
-        })
+        cx.subscribe(
+            &terminal,
+            move |ws, _term, event: &TerminalNotification, cx| {
+                ws.handle_terminal_event(&pane_id, event, cx);
+            },
+        )
         .detach();
 
         let style = self.build_terminal_style();
@@ -678,14 +688,20 @@ impl Workspace {
 
     pub fn set_background_image_from_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
-            self.show_toast("Clipboard is empty — copy an image/GIF file path first".into(), cx);
+            self.show_toast(
+                "Clipboard is empty — copy an image/GIF file path first".into(),
+                cx,
+            );
             return;
         };
         let Some(text) = item.text() else {
             self.show_toast("Clipboard does not contain a text file path".into(), cx);
             return;
         };
-        let cleaned = text.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+        let cleaned = text
+            .trim()
+            .trim_matches(|c| c == '"' || c == '\'')
+            .to_string();
         let expanded = expand_tilde(&cleaned);
         if !std::path::Path::new(&expanded).is_file() {
             self.show_toast(format!("File not found: {cleaned}"), cx);
@@ -703,17 +719,9 @@ impl Workspace {
         let mut should_notify = false;
         match event {
             TerminalNotification::OutputActivity => {
-                let prev_state = cx
-                    .global::<AppState>()
-                    .agents
-                    .get(pane_id)
-                    .map(|s| s.state);
+                let prev_state = cx.global::<AppState>().agents.get(pane_id).map(|s| s.state);
                 cx.global_mut::<AppState>().agents.on_output(pane_id);
-                let next_state = cx
-                    .global::<AppState>()
-                    .agents
-                    .get(pane_id)
-                    .map(|s| s.state);
+                let next_state = cx.global::<AppState>().agents.get(pane_id).map(|s| s.state);
                 if next_state != prev_state {
                     should_notify = true;
                 }
@@ -777,17 +785,9 @@ impl Workspace {
                 should_notify = true;
             }
             TerminalNotification::UserInput(bytes) => {
-                let prev_state = cx
-                    .global::<AppState>()
-                    .agents
-                    .get(pane_id)
-                    .map(|s| s.state);
+                let prev_state = cx.global::<AppState>().agents.get(pane_id).map(|s| s.state);
                 cx.global_mut::<AppState>().agents.on_user_input(pane_id);
-                let next_state = cx
-                    .global::<AppState>()
-                    .agents
-                    .get(pane_id)
-                    .map(|s| s.state);
+                let next_state = cx.global::<AppState>().agents.get(pane_id).map(|s| s.state);
                 if next_state != prev_state {
                     should_notify = true;
                 }
@@ -806,7 +806,8 @@ impl Workspace {
                 should_notify = true;
             }
             TerminalNotification::CwdChanged(cwd) => {
-                self.widgets.tick_now(&self.config.widget, Some(cwd.as_str()), false);
+                self.widgets
+                    .tick_now(&self.config.widget, Some(cwd.as_str()), false);
                 should_notify = true;
             }
         }
@@ -911,8 +912,7 @@ impl Workspace {
             .tabs
             .get(self.active_tab)
             .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
-        let detailed_mem =
-            self.sidebar_open && self.focused_widget.as_deref() == Some("memory");
+        let detailed_mem = self.sidebar_open && self.focused_widget.as_deref() == Some("memory");
         if self
             .widgets
             .tick(&self.config.widget, active_cwd.as_deref(), detailed_mem)
@@ -1395,9 +1395,10 @@ impl Workspace {
         }
         draft.test_running = true;
         draft.test_output = None;
-        let cwd = self.tabs.get(self.active_tab).and_then(|t| {
-            t.active_pane.read(cx).terminal.read(cx).cwd.clone()
-        });
+        let cwd = self
+            .tabs
+            .get(self.active_tab)
+            .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
         cx.notify();
 
         let bg = cx
@@ -1588,7 +1589,9 @@ impl Workspace {
         let canon = canonical_action_id(action_id);
         let target_action = if canon.is_empty() { action_id } else { canon };
         let mut list = self.config.keybind.clone();
-        list.retain(|k| canonical_action_id(&k.action) != target_action && k.action != target_action);
+        list.retain(|k| {
+            canonical_action_id(&k.action) != target_action && k.action != target_action
+        });
         list.push(KeybindConfig {
             keys,
             action: target_action.to_string(),
@@ -1600,7 +1603,9 @@ impl Workspace {
         let canon = canonical_action_id(action_id);
         let target_action = if canon.is_empty() { action_id } else { canon };
         let mut list = self.config.keybind.clone();
-        list.retain(|k| canonical_action_id(&k.action) != target_action && k.action != target_action);
+        list.retain(|k| {
+            canonical_action_id(&k.action) != target_action && k.action != target_action
+        });
         self.persist_keybinds(list, cx);
     }
 
@@ -1628,7 +1633,10 @@ impl Workspace {
                     &["agents", "hooks_consent"],
                     "accepted".into(),
                 );
-                self.show_toast(format!("Installed Delphin hooks in {} file(s)", paths.len()), cx);
+                self.show_toast(
+                    format!("Installed Delphin hooks in {} file(s)", paths.len()),
+                    cx,
+                );
             }
             Err(e) => {
                 self.show_toast(format!("Hook install failed: {e}"), cx);
@@ -1642,7 +1650,10 @@ impl Workspace {
         let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
         match delphin_agents::remove_all(&home) {
             Ok(paths) => {
-                self.show_toast(format!("Removed Delphin hooks from {} file(s)", paths.len()), cx);
+                self.show_toast(
+                    format!("Removed Delphin hooks from {} file(s)", paths.len()),
+                    cx,
+                );
             }
             Err(e) => {
                 self.show_toast(format!("Hook removal failed: {e}"), cx);
@@ -1658,7 +1669,12 @@ impl Workspace {
             .map(PathBuf::from)
     }
 
-    fn open_tab_in(&mut self, cwd: Option<PathBuf>, command: Option<String>, cx: &mut Context<Self>) {
+    fn open_tab_in(
+        &mut self,
+        cwd: Option<PathBuf>,
+        command: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let cwd = cwd.or_else(|| self.current_cwd(cx));
         let view = self.spawn_pane(cwd, command, cx);
         self.tabs.push(Tab {
@@ -1774,7 +1790,11 @@ impl Workspace {
         window.remove_window();
     }
 
-    fn running_procs_for_panes(&self, panes: &[Entity<TerminalView>], cx: &gpui::App) -> Vec<String> {
+    fn running_procs_for_panes(
+        &self,
+        panes: &[Entity<TerminalView>],
+        cx: &gpui::App,
+    ) -> Vec<String> {
         let agents = &cx.global::<AppState>().agents;
         let mut procs = Vec::new();
         let mut push_unique = |label: String| {
@@ -1887,7 +1907,10 @@ impl Workspace {
                 return;
             }
             self.active_tab = self.active_tab.min(self.tabs.len() - 1);
-            let focus = self.tabs[self.active_tab].active_pane.read(cx).focus_handle(cx);
+            let focus = self.tabs[self.active_tab]
+                .active_pane
+                .read(cx)
+                .focus_handle(cx);
             window.focus(&focus, cx);
         }
         cx.notify();
@@ -2152,7 +2175,8 @@ impl Workspace {
                         if drag.tab_index < self.active_tab {
                             self.active_tab -= 1;
                         } else {
-                            self.active_tab = self.active_tab.min(self.tabs.len().saturating_sub(1));
+                            self.active_tab =
+                                self.active_tab.min(self.tabs.len().saturating_sub(1));
                         }
                         self.focus_active_pane(window, cx);
                         cx.notify();
@@ -2491,7 +2515,10 @@ impl Workspace {
         } else {
             self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         }
-        let focus = self.tabs[self.active_tab].active_pane.read(cx).focus_handle(cx);
+        let focus = self.tabs[self.active_tab]
+            .active_pane
+            .read(cx)
+            .focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
         cx.defer(|_| delphin_macos::trim_memory());
@@ -2573,8 +2600,12 @@ impl Workspace {
     ) {
         match target {
             LaunchTarget::NewTab => self.open_tab_in_and_focus(None, Some(cmd), window, cx),
-            LaunchTarget::SplitRight => self.split_active(SplitAxis::Vertical, None, Some(cmd), window, cx),
-            LaunchTarget::SplitDown => self.split_active(SplitAxis::Horizontal, None, Some(cmd), window, cx),
+            LaunchTarget::SplitRight => {
+                self.split_active(SplitAxis::Vertical, None, Some(cmd), window, cx)
+            }
+            LaunchTarget::SplitDown => {
+                self.split_active(SplitAxis::Horizontal, None, Some(cmd), window, cx)
+            }
         }
     }
 
@@ -2635,7 +2666,9 @@ impl Workspace {
                 });
                 window.focus(&self.focus_handle, cx);
             }
-            PaletteCommand::SplitVertical => self.split_active(SplitAxis::Vertical, None, None, window, cx),
+            PaletteCommand::SplitVertical => {
+                self.split_active(SplitAxis::Vertical, None, None, window, cx)
+            }
             PaletteCommand::SplitHorizontal => {
                 self.split_active(SplitAxis::Horizontal, None, None, window, cx)
             }
@@ -2695,7 +2728,14 @@ impl Workspace {
             }
             PaletteCommand::ContinueAgyLatest => {
                 let agent = self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
-                self.launch_agent_resume(agent, None, None, target != LaunchTarget::NewTab, window, cx);
+                self.launch_agent_resume(
+                    agent,
+                    None,
+                    None,
+                    target != LaunchTarget::NewTab,
+                    window,
+                    cx,
+                );
             }
             PaletteCommand::JumpNextWaitingAgent => self.jump_next_waiting_agent(cx),
             PaletteCommand::InstallHooks => self.run_install_hooks(cx),
@@ -2750,7 +2790,9 @@ impl Workspace {
         };
         match mode {
             OverlayMode::CommandPalette { query, selected }
-            | OverlayMode::AgyResume { query, selected, .. }
+            | OverlayMode::AgyResume {
+                query, selected, ..
+            }
             | OverlayMode::PasteHistory { query, selected }
             | OverlayMode::Snippets { query, selected } => {
                 query.push_str(&clean);
@@ -2791,7 +2833,11 @@ impl Workspace {
                     return;
                 }
                 "enter" => {
-                    let delta = if event.keystroke.modifiers.shift { -1 } else { 1 };
+                    let delta = if event.keystroke.modifiers.shift {
+                        -1
+                    } else {
+                        1
+                    };
                     self.step_search(delta, cx);
                     cx.stop_propagation();
                     return;
@@ -3021,7 +3067,8 @@ impl Workspace {
                         let use_split = *split;
                         let sel = *selected;
                         if sel == 0 {
-                            let preferred = self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
+                            let preferred =
+                                self.active_pane_agent_kind(cx).unwrap_or(AgentKind::Agy);
                             self.launch_agent_resume(preferred, None, None, use_split, window, cx);
                         } else if let Some((agent, conv_id, cwd)) = filtered.get(sel - 1).cloned() {
                             self.launch_agent_resume(
@@ -3131,7 +3178,10 @@ impl Workspace {
             OverlayMode::EmbedImage { input } => {
                 match key {
                     "enter" => {
-                        let raw = input.trim().trim_matches(|c| c == '"' || c == '\'').to_string();
+                        let raw = input
+                            .trim()
+                            .trim_matches(|c| c == '"' || c == '\'')
+                            .to_string();
                         let expanded = expand_tilde(&raw);
                         self.overlay = None;
                         if !expanded.is_empty()
@@ -3139,8 +3189,9 @@ impl Workspace {
                         {
                             let pane = tab.active_pane.clone();
                             let res = pane.update(cx, |v, cx| {
-                                v.terminal
-                                    .update(cx, |t, cx| t.embed_image_file(std::path::Path::new(&expanded), cx))
+                                v.terminal.update(cx, |t, cx| {
+                                    t.embed_image_file(std::path::Path::new(&expanded), cx)
+                                })
                             });
                             if let Err(e) = res {
                                 self.show_toast(format!("Embed failed: {e}"), cx);
@@ -3451,13 +3502,11 @@ impl Workspace {
                     }),
                 );
 
-            tabs_row = tabs_row.child(
-                tab_el.with_animation(
-                    gpui::SharedString::from(format!("tab-enter-{}", tab.id)),
-                    Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(0.35 + 0.65 * delta),
-                ),
-            );
+            tabs_row = tabs_row.child(tab_el.with_animation(
+                gpui::SharedString::from(format!("tab-enter-{}", tab.id)),
+                Animation::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.35 + 0.65 * delta),
+            ));
         }
 
         let new_tab_btn = div()
@@ -3604,33 +3653,27 @@ impl Workspace {
                     .flex_shrink_0()
                     .items_center()
                     .gap_0p5()
-                    .child(
-                        icon_btn("split-v-btn", "◫").on_click(cx.listener(|ws, _, window, cx| {
+                    .child(icon_btn("split-v-btn", "◫").on_click(cx.listener(
+                        |ws, _, window, cx| {
                             ws.split_active(SplitAxis::Vertical, None, None, window, cx);
-                        })),
-                    )
-                    .child(
-                        icon_btn("split-h-btn", "⬓").on_click(cx.listener(|ws, _, window, cx| {
+                        },
+                    )))
+                    .child(icon_btn("split-h-btn", "⬓").on_click(cx.listener(
+                        |ws, _, window, cx| {
                             ws.split_active(SplitAxis::Horizontal, None, None, window, cx);
-                        })),
-                    )
-                    .child(
-                        div()
-                            .w(px(1.0))
-                            .h(px(14.0))
-                            .mx_1()
-                            .bg(fg.opacity(0.10)),
-                    )
-                    .child(
-                        icon_btn("palette-btn", "⌘⇧P").on_click(cx.listener(|ws, _, window, cx| {
+                        },
+                    )))
+                    .child(div().w(px(1.0)).h(px(14.0)).mx_1().bg(fg.opacity(0.10)))
+                    .child(icon_btn("palette-btn", "⌘⇧P").on_click(cx.listener(
+                        |ws, _, window, cx| {
                             ws.overlay = Some(OverlayMode::CommandPalette {
                                 query: String::new(),
                                 selected: 0,
                             });
                             window.focus(&ws.focus_handle, cx);
                             cx.notify();
-                        })),
-                    )
+                        },
+                    )))
                     .child(
                         div()
                             .id("sidebar-toggle-btn")
@@ -3661,13 +3704,13 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        icon_btn("settings-btn", "⚙").on_click(cx.listener(|ws, _, window, cx| {
+                    .child(icon_btn("settings-btn", "⚙").on_click(cx.listener(
+                        |ws, _, window, cx| {
                             ws.overlay = Some(OverlayMode::Settings(SettingsTab::default()));
                             window.focus(&ws.focus_handle, cx);
                             cx.notify();
-                        })),
-                    ),
+                        },
+                    ))),
             )
             .into_any_element()
     }
@@ -3781,11 +3824,10 @@ impl Workspace {
                         (false, true) => delphin_term::hex(0x40a02b),
                         (false, false) => delphin_term::hex(0xa6e3a1),
                     };
-                    let cost_badge = u.cost_usd.filter(|&c| c > 0.0).map(|c| {
-                        div()
-                            .text_color(fg.opacity(0.65))
-                            .child(format!("${c:.2}"))
-                    });
+                    let cost_badge = u
+                        .cost_usd
+                        .filter(|&c| c > 0.0)
+                        .map(|c| div().text_color(fg.opacity(0.65)).child(format!("${c:.2}")));
                     right_widgets = right_widgets.child(
                         div()
                             .id("statusbar-agy-pill")
@@ -3869,12 +3911,7 @@ impl Workspace {
                         .rounded_full()
                         .bg(fg.opacity(0.15))
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(gpui::relative(p.max(0.03)))
-                                .bg(text_col),
-                        )
+                        .child(div().h_full().w(gpui::relative(p.max(0.03))).bg(text_col))
                 });
                 let w_id_click = w.id.clone();
                 right_widgets = right_widgets.child(
@@ -3888,13 +3925,15 @@ impl Workspace {
                         .py_0p5()
                         .rounded_sm()
                         .cursor_pointer()
-                        .bg(if self.sidebar_open
-                            && self.focused_widget.as_deref() == Some(w.id.as_str())
-                        {
-                            accent.opacity(0.16)
-                        } else {
-                            gpui::transparent_black()
-                        })
+                        .bg(
+                            if self.sidebar_open
+                                && self.focused_widget.as_deref() == Some(w.id.as_str())
+                            {
+                                accent.opacity(0.16)
+                            } else {
+                                gpui::transparent_black()
+                            },
+                        )
                         .hover(|s| s.bg(fg.opacity(0.10)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |ws, _, window, cx| {
@@ -3965,12 +4004,11 @@ impl Workspace {
         let (working_cnt, waiting_cnt, done_cnt) = counts;
 
         let focused_agy = self.focused_widget.as_deref() == Some("agy_tokens");
-        let show_agy_in_sidebar = focused_agy
-            || self
-                .config
-                .widget
-                .iter()
-                .any(|w| w.enabled && w.kind == WidgetKind::AgyTokens && w.location.in_sidebar());
+        let show_agy_in_sidebar =
+            focused_agy
+                || self.config.widget.iter().any(|w| {
+                    w.enabled && w.kind == WidgetKind::AgyTokens && w.location.in_sidebar()
+                });
 
         let quota_card = (show_agy_in_sidebar
             && (agy_quota.is_some() || agy_quota_loading || focused_agy))
@@ -4033,9 +4071,7 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .h_full()
-                                                .w(gpui::relative(
-                                                    b5.remaining_fraction.max(0.015),
-                                                ))
+                                                .w(gpui::relative(b5.remaining_fraction.max(0.015)))
                                                 .bg(rem_col),
                                         ),
                                 )
@@ -4052,16 +4088,13 @@ impl Workspace {
                         );
                     }
                 } else {
-                    rows = rows.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(if agy_quota_loading {
-                                "Checking 5h subscription limit…"
-                            } else {
-                                "Usage unavailable — click ↻ to refresh"
-                            }),
-                    );
+                    rows = rows.child(div().text_xs().text_color(muted).child(
+                        if agy_quota_loading {
+                            "Checking 5h subscription limit…"
+                        } else {
+                            "Usage unavailable — click ↻ to refresh"
+                        },
+                    ));
                 }
 
                 div()
@@ -4120,7 +4153,10 @@ impl Workspace {
             let pct = ratio * 100.0;
             let bar_color = context_bar_color(ratio, is_light);
             let status_badge = if u.is_running {
-                format!("{} RUNNING", SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
+                format!(
+                    "{} RUNNING",
+                    SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
+                )
             } else {
                 "IDLE".to_string()
             };
@@ -4210,7 +4246,9 @@ impl Workspace {
                                 .text_color(accent)
                                 .child("↻ Continue")
                                 .on_click(cx.listener(move |ws, _, window, cx| {
-                                    ws.launch_agent_resume(cur_agent, None, None, false, window, cx);
+                                    ws.launch_agent_resume(
+                                        cur_agent, None, None, false, window, cx,
+                                    );
                                 })),
                         ),
                 );
@@ -4226,7 +4264,10 @@ impl Workspace {
                     };
                     recent_rows = recent_rows.child(
                         div()
-                            .id(gpui::SharedString::from(format!("agy-res-{}", r.conversation_id)))
+                            .id(gpui::SharedString::from(format!(
+                                "agy-res-{}",
+                                r.conversation_id
+                            )))
                             .px_1p5()
                             .py_1()
                             .rounded_sm()
@@ -4470,7 +4511,11 @@ impl Workspace {
                         .gap_1p5()
                         .child(metric_box(
                             "Cache Hit",
-                            format!("{:.0}% ({})", u.cache_hit_percent(), format_tokens(u.total_cache_read)),
+                            format!(
+                                "{:.0}% ({})",
+                                u.cache_hit_percent(),
+                                format_tokens(u.total_cache_read)
+                            ),
                         ))
                         .child(second_right),
                 )
@@ -4555,7 +4600,13 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(dot_color))
+                                        .child(
+                                            div()
+                                                .w(px(8.0))
+                                                .h(px(8.0))
+                                                .rounded_full()
+                                                .bg(dot_color),
+                                        )
                                         .child(
                                             div()
                                                 .text_xs()
@@ -4572,12 +4623,11 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(fg.opacity(0.7))
-                                        .child(format!("{} • {}", sess.state.label(), cwd_short)),
-                                )
+                                .child(div().text_xs().text_color(fg.opacity(0.7)).child(format!(
+                                    "{} • {}",
+                                    sess.state.label(),
+                                    cwd_short
+                                )))
                                 .child(
                                     div()
                                         .flex()
@@ -4585,7 +4635,9 @@ impl Workspace {
                                         .when(show_compact, |el| {
                                             el.child(
                                                 div()
-                                                    .id(gpui::SharedString::from(format!("ag-cmp-{pane_id_compact}")))
+                                                    .id(gpui::SharedString::from(format!(
+                                                        "ag-cmp-{pane_id_compact}"
+                                                    )))
                                                     .px_1p5()
                                                     .py_0p5()
                                                     .rounded_sm()
@@ -4594,7 +4646,9 @@ impl Workspace {
                                                     .text_xs()
                                                     .text_color(accent)
                                                     .child("Compact")
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
                                                     .on_click(cx.listener(move |_, _, _, cx| {
                                                         cx.stop_propagation();
                                                         let pid = pane_id_compact.clone();
@@ -4612,7 +4666,9 @@ impl Workspace {
                                             let danger = delphin_term::hex(0xf38ba8);
                                             el.child(
                                                 div()
-                                                    .id(gpui::SharedString::from(format!("ag-stop-{pane_id_stop}")))
+                                                    .id(gpui::SharedString::from(format!(
+                                                        "ag-stop-{pane_id_stop}"
+                                                    )))
                                                     .px_1p5()
                                                     .py_0p5()
                                                     .rounded_sm()
@@ -4621,7 +4677,9 @@ impl Workspace {
                                                     .text_xs()
                                                     .text_color(danger)
                                                     .child("Stop")
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
                                                     .on_click(cx.listener(move |_, _, _, cx| {
                                                         cx.stop_propagation();
                                                         let pid = pane_id_stop.clone();
@@ -4777,12 +4835,12 @@ impl Workspace {
 
                 let is_custom = w.kind == WidgetKind::Command;
                 let sparkline = match w.kind {
-                    WidgetKind::Cpu if self.widgets.cpu_history.len() >= 2 => {
-                        Some(render_sparkline(&self.widgets.cpu_history, col, fg.opacity(0.1), 18.0))
-                    }
-                    WidgetKind::Memory if self.widgets.mem_history.len() >= 2 => {
-                        Some(render_sparkline(&self.widgets.mem_history, col, fg.opacity(0.1), 18.0))
-                    }
+                    WidgetKind::Cpu if self.widgets.cpu_history.len() >= 2 => Some(
+                        render_sparkline(&self.widgets.cpu_history, col, fg.opacity(0.1), 18.0),
+                    ),
+                    WidgetKind::Memory if self.widgets.mem_history.len() >= 2 => Some(
+                        render_sparkline(&self.widgets.mem_history, col, fg.opacity(0.1), 18.0),
+                    ),
                     _ => None,
                 };
                 let quick_actions = is_custom.then(|| {
@@ -4963,7 +5021,10 @@ impl Workspace {
                         )
                         .children(bar)
                         .children(sparkline)
-                        .children(val.detail.map(|d| div().text_xs().text_color(muted).child(d)))
+                        .children(
+                            val.detail
+                                .map(|d| div().text_xs().text_color(muted).child(d)),
+                        )
                         .into_any_element(),
                 };
 
@@ -5235,7 +5296,12 @@ impl Workspace {
                             .rounded_full()
                             .bg(fg.opacity(0.14))
                             .overflow_hidden()
-                            .child(div().h_full().w(gpui::relative(ratio.max(0.02))).bg(bar_col)),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio.max(0.02)))
+                                    .bg(bar_col),
+                            ),
                     )
                     .children((self.widgets.mem_history.len() >= 2).then(|| {
                         render_sparkline(&self.widgets.mem_history, bar_col, fg.opacity(0.08), 28.0)
@@ -5244,8 +5310,16 @@ impl Workspace {
                         div()
                             .flex()
                             .gap_1p5()
-                            .child(stat_box("Delphin", format!("{:.0} MB", m.delphin_mb), accent))
-                            .child(stat_box("Antigravity (agy)", agy_label, delphin_term::hex(0xcba6f7))),
+                            .child(stat_box(
+                                "Delphin",
+                                format!("{:.0} MB", m.delphin_mb),
+                                accent,
+                            ))
+                            .child(stat_box(
+                                "Antigravity (agy)",
+                                agy_label,
+                                delphin_term::hex(0xcba6f7),
+                            )),
                     )
                     .child(
                         div()
@@ -5258,8 +5332,16 @@ impl Workspace {
                         div()
                             .flex()
                             .gap_1p5()
-                            .child(stat_box("Compressed", format!("{:.1} GB", m.compressed_gb), fg))
-                            .child(stat_box("Available", format!("{:.1} GB", m.free_gb), delphin_term::hex(0xa6e3a1))),
+                            .child(stat_box(
+                                "Compressed",
+                                format!("{:.1} GB", m.compressed_gb),
+                                fg,
+                            ))
+                            .child(stat_box(
+                                "Available",
+                                format!("{:.1} GB", m.free_gb),
+                                delphin_term::hex(0xa6e3a1),
+                            )),
                     )
                     .into_any_element()
             }
@@ -5276,8 +5358,16 @@ impl Workspace {
                             .flex()
                             .justify_between()
                             .text_xs()
-                            .child(div().text_color(muted).child(format!("CPU ({} cores)", c.cores)))
-                            .child(div().text_color(bar_col).child(format!("{:.1}%", c.total_percent))),
+                            .child(
+                                div()
+                                    .text_color(muted)
+                                    .child(format!("CPU ({} cores)", c.cores)),
+                            )
+                            .child(
+                                div()
+                                    .text_color(bar_col)
+                                    .child(format!("{:.1}%", c.total_percent)),
+                            ),
                     )
                     .child(
                         div()
@@ -5286,7 +5376,12 @@ impl Workspace {
                             .rounded_full()
                             .bg(fg.opacity(0.14))
                             .overflow_hidden()
-                            .child(div().h_full().w(gpui::relative(ratio.max(0.02))).bg(bar_col)),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative(ratio.max(0.02)))
+                                    .bg(bar_col),
+                            ),
                     )
                     .children((self.widgets.cpu_history.len() >= 2).then(|| {
                         render_sparkline(&self.widgets.cpu_history, bar_col, fg.opacity(0.08), 28.0)
@@ -5296,28 +5391,39 @@ impl Workspace {
                             .flex()
                             .gap_1p5()
                             .child(stat_box("User", format!("{:.1}%", c.user_percent), accent))
-                            .child(stat_box("System", format!("{:.1}%", c.system_percent), delphin_term::hex(0xfab387)))
-                            .child(stat_box("Idle", format!("{:.1}%", c.idle_percent), delphin_term::hex(0xa6e3a1))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!(
-                                "Load avg: {:.2} (1m) · {:.2} (5m) · {:.2} (15m)",
-                                c.load_avg[0], c.load_avg[1], c.load_avg[2]
+                            .child(stat_box(
+                                "System",
+                                format!("{:.1}%", c.system_percent),
+                                delphin_term::hex(0xfab387),
+                            ))
+                            .child(stat_box(
+                                "Idle",
+                                format!("{:.1}%", c.idle_percent),
+                                delphin_term::hex(0xa6e3a1),
                             )),
                     )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "Load avg: {:.2} (1m) · {:.2} (5m) · {:.2} (15m)",
+                        c.load_avg[0], c.load_avg[1], c.load_avg[2]
+                    )))
                     .into_any_element()
             }
             WidgetKind::Git => {
-                let branch = self.widgets.git_branch.as_deref().unwrap_or("Not a git repo");
+                let branch = self
+                    .widgets
+                    .git_branch
+                    .as_deref()
+                    .unwrap_or("Not a git repo");
                 let root = self.widgets.git_repo_root.as_deref().unwrap_or("—");
                 div()
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(stat_box("Branch", branch.to_string(), delphin_term::hex(0xcba6f7)))
+                    .child(stat_box(
+                        "Branch",
+                        branch.to_string(),
+                        delphin_term::hex(0xcba6f7),
+                    ))
                     .child(stat_box("Repository", root.to_string(), fg.opacity(0.85)))
                     .into_any_element()
             }
@@ -5378,16 +5484,11 @@ impl Workspace {
                             .overflow_hidden()
                             .child(div().h_full().w(gpui::relative(p.max(0.02))).bg(col))
                     }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!(
-                                "{} · every {}s · {cmd_str}",
-                                w.display_mode.as_str(),
-                                w.interval_secs
-                            )),
-                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "{} · every {}s · {cmd_str}",
+                        w.display_mode.as_str(),
+                        w.interval_secs
+                    )))
                     .child(
                         div()
                             .flex()
@@ -6522,7 +6623,8 @@ impl Workspace {
                         .child(modal)
                         .with_animation(
                             "overlay-modal-enter",
-                            Animation::new(Duration::from_millis(140)).with_easing(ease_out_quint()),
+                            Animation::new(Duration::from_millis(140))
+                                .with_easing(ease_out_quint()),
                             |el, delta| el.opacity(0.2 + 0.8 * delta).mt(px(10.0 * (1.0 - delta))),
                         ),
                 )
@@ -6583,8 +6685,10 @@ impl Render for Workspace {
         ) = {
             let app = cx.global::<AppState>();
             let sessions: Vec<AgentSession> = app.agents.sessions().into_iter().cloned().collect();
-            let agent_map: HashMap<String, AgentSession> =
-                sessions.iter().map(|s| (s.pane_id.clone(), s.clone())).collect();
+            let agent_map: HashMap<String, AgentSession> = sessions
+                .iter()
+                .map(|s| (s.pane_id.clone(), s.clone()))
+                .collect();
             let counts = app.agents.counts();
             let waiting_count = app.agents.waiting_count();
             let agy_snap = app.agy_usage.snapshot().clone();
@@ -6635,15 +6739,16 @@ impl Render for Workspace {
                 b.started_at,
                 Instant::now(),
             );
-            div()
-                .absolute()
-                .inset_0()
-                .child(BackgroundImageElement {
-                    render_image: b.render_image.clone(),
-                    frame_index: idx,
-                    opacity: self.config.window.background_image_opacity.clamp(0.05, 0.95),
-                    bg_tint: bg,
-                })
+            div().absolute().inset_0().child(BackgroundImageElement {
+                render_image: b.render_image.clone(),
+                frame_index: idx,
+                opacity: self
+                    .config
+                    .window
+                    .background_image_opacity
+                    .clamp(0.05, 0.95),
+                bg_tint: bg,
+            })
         });
 
         let resize_hud = self.resize_hud.as_ref().map(|label| {
@@ -6695,13 +6800,12 @@ impl Render for Workspace {
                     .child(label)
             });
 
-        let toast_right = if self.sidebar_open
-            && self.config.window.sidebar_position == SidebarPosition::Right
-        {
-            self.sidebar_width_px() + 16.0
-        } else {
-            16.0
-        };
+        let toast_right =
+            if self.sidebar_open && self.config.window.sidebar_position == SidebarPosition::Right {
+                self.sidebar_width_px() + 16.0
+            } else {
+                16.0
+            };
         let toast_bottom = if self.config.window.show_statusbar
             && self.config.window.statusbar_position == BarPosition::Bottom
         {
@@ -6832,7 +6936,11 @@ impl Render for Workspace {
             .flex_col()
             .overflow_hidden()
             .bg(bg.opacity(self.config.window.opacity))
-            .key_context(if recording { "RecordingKeybind" } else { "Workspace" })
+            .key_context(if recording {
+                "RecordingKeybind"
+            } else {
+                "Workspace"
+            })
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(Self::on_workspace_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_workspace_mouse_up))
@@ -6843,296 +6951,301 @@ impl Render for Workspace {
             return root.child(screen).into_any_element();
         }
 
-        root
-            .on_action(cx.listener(|ws, _: &NewTab, window, cx| {
-                ws.open_tab_in_and_focus(None, None, window, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &NewWindow, _, cx| {
-                let cwd = ws.current_cwd(cx);
-                cx.defer(move |cx| open_workspace_window(None, cwd, None, false, cx));
-            }))
-            .on_action(cx.listener(|ws, _: &DetachTabToNewWindow, window, cx| {
-                ws.detach_tab_at_with_pos(ws.active_tab, None, window, cx);
-            }))
-            .on_action(cx.listener(|_, _: &MergeAllWindows, window, cx| {
-                let wh = window.window_handle();
-                cx.defer(move |cx| {
-                    if let Some(typed) = wh.downcast::<Workspace>() {
-                        merge_all_windows_into(typed, cx);
-                    }
-                });
-            }))
-            .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| {
-                window.minimize_window();
-            }))
-            .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| {
-                window.toggle_fullscreen();
-            }))
-            .on_action(cx.listener(|ws, _: &CloseWindow, window, cx| {
-                ws.request_close_window(window, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_active_pane(window, cx)))
-            .on_action(cx.listener(|ws, _: &NextTab, window, cx| {
-                if !ws.tabs.is_empty() {
-                    let next = (ws.active_tab + 1) % ws.tabs.len();
-                    ws.select_tab(next, window, cx);
+        root.on_action(cx.listener(|ws, _: &NewTab, window, cx| {
+            ws.open_tab_in_and_focus(None, None, window, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &NewWindow, _, cx| {
+            let cwd = ws.current_cwd(cx);
+            cx.defer(move |cx| open_workspace_window(None, cwd, None, false, cx));
+        }))
+        .on_action(cx.listener(|ws, _: &DetachTabToNewWindow, window, cx| {
+            ws.detach_tab_at_with_pos(ws.active_tab, None, window, cx);
+        }))
+        .on_action(cx.listener(|_, _: &MergeAllWindows, window, cx| {
+            let wh = window.window_handle();
+            cx.defer(move |cx| {
+                if let Some(typed) = wh.downcast::<Workspace>() {
+                    merge_all_windows_into(typed, cx);
                 }
-            }))
-            .on_action(cx.listener(|ws, _: &PrevTab, window, cx| {
-                if !ws.tabs.is_empty() {
-                    let prev = (ws.active_tab + ws.tabs.len() - 1) % ws.tabs.len();
-                    ws.select_tab(prev, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &Tab1, w, cx| ws.select_tab(0, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab2, w, cx| ws.select_tab(1, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab3, w, cx| ws.select_tab(2, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab4, w, cx| ws.select_tab(3, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab5, w, cx| ws.select_tab(4, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab6, w, cx| ws.select_tab(5, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab7, w, cx| ws.select_tab(6, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab8, w, cx| ws.select_tab(7, w, cx)))
-            .on_action(cx.listener(|ws, _: &Tab9, w, cx| {
-                if !ws.tabs.is_empty() {
-                    let target = 8.min(ws.tabs.len() - 1);
-                    ws.select_tab(target, w, cx);
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &SplitVertical, w, cx| {
-                ws.split_active(SplitAxis::Vertical, None, None, w, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &SplitHorizontal, w, cx| {
-                ws.split_active(SplitAxis::Horizontal, None, None, w, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &EqualizeSplits, _, cx| {
-                ws.equalize_splits(cx);
-            }))
-            .on_action(cx.listener(|ws, _: &FocusLeft, w, cx| ws.focus_direction(FocusDir::Left, w, cx)))
-            .on_action(cx.listener(|ws, _: &FocusRight, w, cx| ws.focus_direction(FocusDir::Right, w, cx)))
-            .on_action(cx.listener(|ws, _: &FocusUp, w, cx| ws.focus_direction(FocusDir::Up, w, cx)))
-            .on_action(cx.listener(|ws, _: &FocusDown, w, cx| ws.focus_direction(FocusDir::Down, w, cx)))
-            .on_action(cx.listener(|ws, _: &ResizePaneLeft, _, cx| {
-                ws.resize_active_pane(SplitAxis::Vertical, -0.05, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &ResizePaneRight, _, cx| {
-                ws.resize_active_pane(SplitAxis::Vertical, 0.05, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &ResizePaneUp, _, cx| {
-                ws.resize_active_pane(SplitAxis::Horizontal, -0.05, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &ResizePaneDown, _, cx| {
-                ws.resize_active_pane(SplitAxis::Horizontal, 0.05, cx);
-            }))
-            .on_action(cx.listener(|ws, _: &Copy, _, cx| {
-                if ws.overlay.is_none()
-                    && ws.search.is_none()
-                    && let Some(tab) = ws.tabs.get(ws.active_tab)
-                {
-                    tab.active_pane.update(cx, |v, cx| v.copy(cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &Paste, _, cx| {
-                if let Some(item) = cx.read_from_clipboard()
-                    && let Some(text) = item.text()
-                    && ws.paste_into_active_overlay(&text, cx)
-                {
-                    return;
-                }
-                if ws.overlay.is_none()
-                    && ws.search.is_none()
-                    && let Some(tab) = ws.tabs.get(ws.active_tab)
-                {
-                    tab.active_pane.update(cx, |v, cx| v.paste(cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &SelectAll, _, cx| {
-                if ws.overlay.is_none()
-                    && ws.search.is_none()
-                    && let Some(tab) = ws.tabs.get(ws.active_tab)
-                {
-                    tab.active_pane.update(cx, |v, cx| v.select_all(cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &ToggleSidebar, w, cx| {
-                let next = !ws.sidebar_open;
-                ws.set_sidebar_open(next, w, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &TogglePalette, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::CommandPalette { .. })) {
-                    ws.overlay = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    ws.overlay = Some(OverlayMode::CommandPalette {
-                        query: String::new(),
-                        selected: 0,
-                    });
-                    w.focus(&ws.focus_handle, cx);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &ToggleAgentLauncher, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::AgentLauncher { .. })) {
-                    ws.overlay = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    ws.overlay = Some(OverlayMode::AgentLauncher {
-                        target: LaunchTarget::NewTab,
-                        selected: 0,
-                    });
-                    w.focus(&ws.focus_handle, cx);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &ResumeAgySession, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::AgyResume { .. })) {
-                    ws.overlay = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    {
-                        let tracker = &mut cx.global_mut::<AppState>().agy_usage;
-                        tracker.invalidate_throttle();
-                        tracker.refresh(None);
-                    }
-                    ws.overlay = Some(OverlayMode::AgyResume {
-                        query: String::new(),
-                        split: false,
-                        selected: 0,
-                    });
-                    w.focus(&ws.focus_handle, cx);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &JumpNextWaitingAgent, _, cx| {
-                ws.jump_next_waiting_agent(cx);
-            }))
-            .on_action(cx.listener(|ws, _: &OpenSettings, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::Settings(_))) {
-                    ws.overlay = None;
-                    ws.recording_keybind = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    ws.overlay = Some(OverlayMode::Settings(SettingsTab::default()));
-                    w.focus(&ws.focus_handle, cx);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &InstallHooks, _, cx| ws.run_install_hooks(cx)))
-            .on_action(cx.listener(|ws, _: &RemoveHooks, _, cx| ws.run_remove_hooks(cx)))
-            .on_action(cx.listener(|ws, _: &ToggleQuickTerminal, _, cx| ws.toggle_quick_terminal(cx)))
-            .on_action(cx.listener(|ws, _: &Find, w, cx| ws.open_search(w, cx)))
-            .on_action(cx.listener(|ws, _: &ClearScrollback, _, cx| ws.clear_active_scrollback(cx)))
-            .on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.adjust_zoom(1.0, cx)))
-            .on_action(cx.listener(|ws, _: &ZoomOut, _, cx| ws.adjust_zoom(-1.0, cx)))
-            .on_action(cx.listener(|ws, _: &ZoomReset, _, cx| ws.reset_zoom(cx)))
-            .on_action(cx.listener(|ws, _: &ToggleBroadcast, _, cx| {
-                ws.broadcast_input = !ws.broadcast_input;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &ToggleZoomPane, _, cx| ws.toggle_zoom_pane(cx)))
-            .on_action(cx.listener(|ws, _: &CopyLastOutput, _, cx| ws.copy_last_command_output(cx)))
-            .on_action(cx.listener(|ws, _: &SendOutputToAgy, w, cx| ws.send_last_output_to_agy(w, cx)))
-            .on_action(cx.listener(|ws, _: &OpenSnippets, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::Snippets { .. })) {
-                    ws.overlay = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    ws.overlay = Some(OverlayMode::Snippets {
-                        query: String::new(),
-                        selected: 0,
-                    });
-                    w.focus(&ws.focus_handle, cx);
-                }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &SaveSession, w, cx| {
-                ws.save_session_to_disk(Some(w), cx);
-                ws.show_toast("Workspace session saved".to_string(), cx);
-            }))
-            .on_action(cx.listener(|ws, _: &RestoreSession, w, cx| {
-                if ws.restore_session_from_disk(w, cx) {
-                    ws.show_toast("Restored workspace session".to_string(), cx);
-                } else {
-                    ws.show_toast("No saved workspace session found".to_string(), cx);
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &ToggleReplay, w, cx| ws.open_instant_replay(w, cx)))
-            .on_action(cx.listener(|ws, _: &RenameTab, w, cx| ws.open_rename_tab(w, cx)))
-            .on_action(cx.listener(|ws, _: &ReopenClosedTab, w, cx| ws.reopen_closed_tab(w, cx)))
-            .on_action(cx.listener(|ws, _: &EmbedImage, w, cx| {
-                ws.overlay = Some(OverlayMode::EmbedImage {
-                    input: String::new(),
+            });
+        }))
+        .on_action(cx.listener(|_, _: &MinimizeWindow, window, _| {
+            window.minimize_window();
+        }))
+        .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| {
+            window.toggle_fullscreen();
+        }))
+        .on_action(cx.listener(|ws, _: &CloseWindow, window, cx| {
+            ws.request_close_window(window, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &ClosePane, window, cx| ws.close_active_pane(window, cx)))
+        .on_action(cx.listener(|ws, _: &NextTab, window, cx| {
+            if !ws.tabs.is_empty() {
+                let next = (ws.active_tab + 1) % ws.tabs.len();
+                ws.select_tab(next, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &PrevTab, window, cx| {
+            if !ws.tabs.is_empty() {
+                let prev = (ws.active_tab + ws.tabs.len() - 1) % ws.tabs.len();
+                ws.select_tab(prev, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &Tab1, w, cx| ws.select_tab(0, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab2, w, cx| ws.select_tab(1, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab3, w, cx| ws.select_tab(2, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab4, w, cx| ws.select_tab(3, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab5, w, cx| ws.select_tab(4, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab6, w, cx| ws.select_tab(5, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab7, w, cx| ws.select_tab(6, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab8, w, cx| ws.select_tab(7, w, cx)))
+        .on_action(cx.listener(|ws, _: &Tab9, w, cx| {
+            if !ws.tabs.is_empty() {
+                let target = 8.min(ws.tabs.len() - 1);
+                ws.select_tab(target, w, cx);
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &SplitVertical, w, cx| {
+            ws.split_active(SplitAxis::Vertical, None, None, w, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &SplitHorizontal, w, cx| {
+            ws.split_active(SplitAxis::Horizontal, None, None, w, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &EqualizeSplits, _, cx| {
+            ws.equalize_splits(cx);
+        }))
+        .on_action(
+            cx.listener(|ws, _: &FocusLeft, w, cx| ws.focus_direction(FocusDir::Left, w, cx)),
+        )
+        .on_action(
+            cx.listener(|ws, _: &FocusRight, w, cx| ws.focus_direction(FocusDir::Right, w, cx)),
+        )
+        .on_action(cx.listener(|ws, _: &FocusUp, w, cx| ws.focus_direction(FocusDir::Up, w, cx)))
+        .on_action(
+            cx.listener(|ws, _: &FocusDown, w, cx| ws.focus_direction(FocusDir::Down, w, cx)),
+        )
+        .on_action(cx.listener(|ws, _: &ResizePaneLeft, _, cx| {
+            ws.resize_active_pane(SplitAxis::Vertical, -0.05, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &ResizePaneRight, _, cx| {
+            ws.resize_active_pane(SplitAxis::Vertical, 0.05, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &ResizePaneUp, _, cx| {
+            ws.resize_active_pane(SplitAxis::Horizontal, -0.05, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &ResizePaneDown, _, cx| {
+            ws.resize_active_pane(SplitAxis::Horizontal, 0.05, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &Copy, _, cx| {
+            if ws.overlay.is_none()
+                && ws.search.is_none()
+                && let Some(tab) = ws.tabs.get(ws.active_tab)
+            {
+                tab.active_pane.update(cx, |v, cx| v.copy(cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &Paste, _, cx| {
+            if let Some(item) = cx.read_from_clipboard()
+                && let Some(text) = item.text()
+                && ws.paste_into_active_overlay(&text, cx)
+            {
+                return;
+            }
+            if ws.overlay.is_none()
+                && ws.search.is_none()
+                && let Some(tab) = ws.tabs.get(ws.active_tab)
+            {
+                tab.active_pane.update(cx, |v, cx| v.paste(cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &SelectAll, _, cx| {
+            if ws.overlay.is_none()
+                && ws.search.is_none()
+                && let Some(tab) = ws.tabs.get(ws.active_tab)
+            {
+                tab.active_pane.update(cx, |v, cx| v.select_all(cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &ToggleSidebar, w, cx| {
+            let next = !ws.sidebar_open;
+            ws.set_sidebar_open(next, w, cx);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &TogglePalette, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::CommandPalette { .. })) {
+                ws.overlay = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                ws.overlay = Some(OverlayMode::CommandPalette {
+                    query: String::new(),
+                    selected: 0,
                 });
                 w.focus(&ws.focus_handle, cx);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &PasteHistory, w, cx| {
-                if matches!(ws.overlay, Some(OverlayMode::PasteHistory { .. })) {
-                    ws.overlay = None;
-                    ws.focus_active_pane(w, cx);
-                } else {
-                    ws.overlay = Some(OverlayMode::PasteHistory {
-                        query: String::new(),
-                        selected: 0,
-                    });
-                    w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &ToggleAgentLauncher, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::AgentLauncher { .. })) {
+                ws.overlay = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                ws.overlay = Some(OverlayMode::AgentLauncher {
+                    target: LaunchTarget::NewTab,
+                    selected: 0,
+                });
+                w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &ResumeAgySession, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::AgyResume { .. })) {
+                ws.overlay = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                {
+                    let tracker = &mut cx.global_mut::<AppState>().agy_usage;
+                    tracker.invalidate_throttle();
+                    tracker.refresh(None);
                 }
-                cx.notify();
-            }))
-            .on_action(cx.listener(|ws, _: &SetMark, _, cx| {
-                if let Some(tab) = ws.tabs.get(ws.active_tab) {
-                    let term = tab.active_pane.read(cx).terminal.clone();
-                    term.update(cx, |t, cx| t.add_mark(cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &PrevMark, _, cx| {
-                if let Some(tab) = ws.tabs.get(ws.active_tab) {
-                    let term = tab.active_pane.read(cx).terminal.clone();
-                    term.update(cx, |t, cx| t.jump_mark(-1, cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &NextMark, _, cx| {
-                if let Some(tab) = ws.tabs.get(ws.active_tab) {
-                    let term = tab.active_pane.read(cx).terminal.clone();
-                    term.update(cx, |t, cx| t.jump_mark(1, cx));
-                }
-            }))
-            .on_action(cx.listener(|ws, _: &Quit, w, cx| {
-                ws.save_session_to_disk(Some(w), cx);
-                cx.quit();
-            }))
-            .child(tabbar)
-            .children(top_statusbar)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .w_full()
-                    .overflow_hidden()
-                    .children(left_sidebar)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .children(bg_wallpaper)
-                            .children(active_pane_tree)
-                            .children(search_bar)
-                            .children(resize_hud),
-                    )
-                    .children(right_sidebar),
-            )
-            .children(bottom_statusbar)
-            .children(floating_toast)
-            .children(tab_drag_pill)
-            .children(overlay)
-            .into_any_element()
+                ws.overlay = Some(OverlayMode::AgyResume {
+                    query: String::new(),
+                    split: false,
+                    selected: 0,
+                });
+                w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &JumpNextWaitingAgent, _, cx| {
+            ws.jump_next_waiting_agent(cx);
+        }))
+        .on_action(cx.listener(|ws, _: &OpenSettings, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::Settings(_))) {
+                ws.overlay = None;
+                ws.recording_keybind = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                ws.overlay = Some(OverlayMode::Settings(SettingsTab::default()));
+                w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &InstallHooks, _, cx| ws.run_install_hooks(cx)))
+        .on_action(cx.listener(|ws, _: &RemoveHooks, _, cx| ws.run_remove_hooks(cx)))
+        .on_action(cx.listener(|ws, _: &ToggleQuickTerminal, _, cx| ws.toggle_quick_terminal(cx)))
+        .on_action(cx.listener(|ws, _: &Find, w, cx| ws.open_search(w, cx)))
+        .on_action(cx.listener(|ws, _: &ClearScrollback, _, cx| ws.clear_active_scrollback(cx)))
+        .on_action(cx.listener(|ws, _: &ZoomIn, _, cx| ws.adjust_zoom(1.0, cx)))
+        .on_action(cx.listener(|ws, _: &ZoomOut, _, cx| ws.adjust_zoom(-1.0, cx)))
+        .on_action(cx.listener(|ws, _: &ZoomReset, _, cx| ws.reset_zoom(cx)))
+        .on_action(cx.listener(|ws, _: &ToggleBroadcast, _, cx| {
+            ws.broadcast_input = !ws.broadcast_input;
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &ToggleZoomPane, _, cx| ws.toggle_zoom_pane(cx)))
+        .on_action(cx.listener(|ws, _: &CopyLastOutput, _, cx| ws.copy_last_command_output(cx)))
+        .on_action(cx.listener(|ws, _: &SendOutputToAgy, w, cx| ws.send_last_output_to_agy(w, cx)))
+        .on_action(cx.listener(|ws, _: &OpenSnippets, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::Snippets { .. })) {
+                ws.overlay = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                ws.overlay = Some(OverlayMode::Snippets {
+                    query: String::new(),
+                    selected: 0,
+                });
+                w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &SaveSession, w, cx| {
+            ws.save_session_to_disk(Some(w), cx);
+            ws.show_toast("Workspace session saved".to_string(), cx);
+        }))
+        .on_action(cx.listener(|ws, _: &RestoreSession, w, cx| {
+            if ws.restore_session_from_disk(w, cx) {
+                ws.show_toast("Restored workspace session".to_string(), cx);
+            } else {
+                ws.show_toast("No saved workspace session found".to_string(), cx);
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &ToggleReplay, w, cx| ws.open_instant_replay(w, cx)))
+        .on_action(cx.listener(|ws, _: &RenameTab, w, cx| ws.open_rename_tab(w, cx)))
+        .on_action(cx.listener(|ws, _: &ReopenClosedTab, w, cx| ws.reopen_closed_tab(w, cx)))
+        .on_action(cx.listener(|ws, _: &EmbedImage, w, cx| {
+            ws.overlay = Some(OverlayMode::EmbedImage {
+                input: String::new(),
+            });
+            w.focus(&ws.focus_handle, cx);
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &PasteHistory, w, cx| {
+            if matches!(ws.overlay, Some(OverlayMode::PasteHistory { .. })) {
+                ws.overlay = None;
+                ws.focus_active_pane(w, cx);
+            } else {
+                ws.overlay = Some(OverlayMode::PasteHistory {
+                    query: String::new(),
+                    selected: 0,
+                });
+                w.focus(&ws.focus_handle, cx);
+            }
+            cx.notify();
+        }))
+        .on_action(cx.listener(|ws, _: &SetMark, _, cx| {
+            if let Some(tab) = ws.tabs.get(ws.active_tab) {
+                let term = tab.active_pane.read(cx).terminal.clone();
+                term.update(cx, |t, cx| t.add_mark(cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &PrevMark, _, cx| {
+            if let Some(tab) = ws.tabs.get(ws.active_tab) {
+                let term = tab.active_pane.read(cx).terminal.clone();
+                term.update(cx, |t, cx| t.jump_mark(-1, cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &NextMark, _, cx| {
+            if let Some(tab) = ws.tabs.get(ws.active_tab) {
+                let term = tab.active_pane.read(cx).terminal.clone();
+                term.update(cx, |t, cx| t.jump_mark(1, cx));
+            }
+        }))
+        .on_action(cx.listener(|ws, _: &Quit, w, cx| {
+            ws.save_session_to_disk(Some(w), cx);
+            cx.quit();
+        }))
+        .child(tabbar)
+        .children(top_statusbar)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .w_full()
+                .overflow_hidden()
+                .children(left_sidebar)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .children(bg_wallpaper)
+                        .children(active_pane_tree)
+                        .children(search_bar)
+                        .children(resize_hud),
+                )
+                .children(right_sidebar),
+        )
+        .children(bottom_statusbar)
+        .children(floating_toast)
+        .children(tab_drag_pill)
+        .children(overlay)
+        .into_any_element()
     }
 }
 
@@ -7150,7 +7263,11 @@ fn resolve_theme(cfg: &Config, system_dark: bool) -> Theme {
         AppearanceMode::Dark => true,
         AppearanceMode::Light => false,
     };
-    let name = if use_dark { &cfg.theme } else { &cfg.theme_light };
+    let name = if use_dark {
+        &cfg.theme
+    } else {
+        &cfg.theme_light
+    };
     load_theme(name, &default_config_dir()).unwrap_or_default()
 }
 
@@ -7323,7 +7440,10 @@ mod tests {
     #[test]
     fn shell_quote_is_safe_in_posix_and_fish() {
         assert_eq!(shell_quote("abc-123"), "'abc-123'");
-        assert_eq!(shell_quote(r"a\'; some-command; #"), r"'a'\\''\''; some-command; #'");
+        assert_eq!(
+            shell_quote(r"a\'; some-command; #"),
+            r"'a'\\''\''; some-command; #'"
+        );
         assert_eq!(shell_quote(r"\'\"), r"''\\''\'''\\''");
     }
 }
