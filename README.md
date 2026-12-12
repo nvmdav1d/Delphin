@@ -156,3 +156,11 @@ open target/release/Delphin.app
 | Embed Image / GIF | `Option+Drop` or `⌘⇧P` |
 | Find / Clear Scrollback | `⌘F` / `⌘K` |
 | Settings | `⌘,` |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Licensed under either of the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), at your option.
