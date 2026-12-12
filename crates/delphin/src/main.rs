@@ -298,8 +298,20 @@ fn main() {
         })
         .detach();
 
+        let initial_cwd = initial_cwd.or_else(|| {
+            launch_dir(
+                std::env::current_dir().ok(),
+                std::env::var_os("HOME").map(PathBuf::from),
+            )
+        });
         open_workspace_window(None, initial_cwd, None, true, cx);
     });
+}
+
+/// Directory the app was started from, if that says anything: Finder and the
+/// Dock start apps in `/`, and `$HOME` is already the default.
+fn launch_dir(current: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    current.filter(|dir| dir.as_os_str() != "/" && Some(dir) != home.as_ref())
 }
 
 fn parse_open_url(url: &str) -> Option<FinderServiceRequest> {
@@ -372,5 +384,14 @@ mod tests {
         ));
         assert!(parse_open_url("delphin://open").is_none());
         assert!(parse_open_url("delphin://open?dir=").is_none());
+    }
+
+    #[test]
+    fn launch_dir_ignores_root_and_home() {
+        let home = Some(PathBuf::from("/Users/me"));
+        let dir = |p: &str| launch_dir(Some(PathBuf::from(p)), home.clone());
+        assert_eq!(dir("/"), None);
+        assert_eq!(dir("/Users/me"), None);
+        assert_eq!(dir("/Users/me/proj"), Some(PathBuf::from("/Users/me/proj")));
     }
 }

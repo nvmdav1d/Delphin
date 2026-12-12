@@ -461,7 +461,12 @@ impl Workspace {
         } else {
             let restored =
                 allow_restore && ws.config.window.restore_session && ws.restore_session_from_disk(window, cx);
-            if !restored {
+            if restored {
+                // A requested folder opens alongside the restored session.
+                if let Some(dir) = initial_cwd {
+                    ws.open_tab_in_and_focus(Some(dir), None, window, cx);
+                }
+            } else {
                 let first_view = ws.spawn_pane(initial_cwd, None, cx);
                 let focus = first_view.read(cx).focus_handle(cx);
                 ws.tabs.push(Tab {
@@ -816,6 +821,15 @@ impl Workspace {
             self.theme = resolve_theme(&self.config, self.dark_mode);
             self.cached_palette = theme_to_palette(&self.theme);
             self.apply_style_to_all_panes(cx);
+        }
+    }
+
+    pub fn refresh_pane_cwds(&self, cx: &mut gpui::App) {
+        for tab in &self.tabs {
+            for leaf in tab.root.leaves() {
+                let terminal = leaf.read(cx).terminal.clone();
+                terminal.update(cx, |term, cx| term.refresh_cwd(cx));
+            }
         }
     }
 
@@ -1640,7 +1654,7 @@ impl Workspace {
     fn current_cwd(&self, cx: &gpui::App) -> Option<PathBuf> {
         self.tabs
             .get(self.active_tab)
-            .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone())
+            .and_then(|t| t.active_pane.read(cx).terminal.read(cx).current_dir())
             .map(PathBuf::from)
     }
 
@@ -1696,8 +1710,7 @@ impl Workspace {
             .read(cx)
             .terminal
             .read(cx)
-            .cwd
-            .clone()
+            .current_dir()
             .map(PathBuf::from);
         let new_view = self.spawn_pane(cwd, None, cx);
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
@@ -1726,11 +1739,12 @@ impl Workspace {
     fn split_active(
         &mut self,
         axis: SplitAxis,
+        cwd: Option<PathBuf>,
         command: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cwd = self.current_cwd(cx);
+        let cwd = cwd.or_else(|| self.current_cwd(cx));
         let new_view = self.spawn_pane(cwd, command, cx);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let target = tab.active_pane.clone();
@@ -2272,7 +2286,7 @@ impl Workspace {
             _ => format!("Help me understand or act on this command output:\n\n{trimmed}"),
         };
         let cmd = format!("agy {}", shell_quote(&prompt));
-        self.split_active(SplitAxis::Vertical, Some(cmd), window, cx);
+        self.split_active(SplitAxis::Vertical, None, Some(cmd), window, cx);
         self.show_toast("Sent command output to agy".to_string(), cx);
     }
 
@@ -2530,7 +2544,7 @@ impl Workspace {
         };
         let cwd_path = cwd.filter(|s| !s.is_empty()).map(PathBuf::from);
         if split {
-            self.split_active(SplitAxis::Vertical, Some(cmd), window, cx);
+            self.split_active(SplitAxis::Vertical, cwd_path, Some(cmd), window, cx);
         } else {
             self.open_tab_in_and_focus(cwd_path, Some(cmd), window, cx);
         }
@@ -2559,8 +2573,8 @@ impl Workspace {
     ) {
         match target {
             LaunchTarget::NewTab => self.open_tab_in_and_focus(None, Some(cmd), window, cx),
-            LaunchTarget::SplitRight => self.split_active(SplitAxis::Vertical, Some(cmd), window, cx),
-            LaunchTarget::SplitDown => self.split_active(SplitAxis::Horizontal, Some(cmd), window, cx),
+            LaunchTarget::SplitRight => self.split_active(SplitAxis::Vertical, None, Some(cmd), window, cx),
+            LaunchTarget::SplitDown => self.split_active(SplitAxis::Horizontal, None, Some(cmd), window, cx),
         }
     }
 
@@ -2621,9 +2635,9 @@ impl Workspace {
                 });
                 window.focus(&self.focus_handle, cx);
             }
-            PaletteCommand::SplitVertical => self.split_active(SplitAxis::Vertical, None, window, cx),
+            PaletteCommand::SplitVertical => self.split_active(SplitAxis::Vertical, None, None, window, cx),
             PaletteCommand::SplitHorizontal => {
-                self.split_active(SplitAxis::Horizontal, None, window, cx)
+                self.split_active(SplitAxis::Horizontal, None, None, window, cx)
             }
             PaletteCommand::EqualizeSplits => self.equalize_splits(cx),
             PaletteCommand::ClosePane => self.close_active_pane(window, cx),
@@ -3592,12 +3606,12 @@ impl Workspace {
                     .gap_0p5()
                     .child(
                         icon_btn("split-v-btn", "◫").on_click(cx.listener(|ws, _, window, cx| {
-                            ws.split_active(SplitAxis::Vertical, None, window, cx);
+                            ws.split_active(SplitAxis::Vertical, None, None, window, cx);
                         })),
                     )
                     .child(
                         icon_btn("split-h-btn", "⬓").on_click(cx.listener(|ws, _, window, cx| {
-                            ws.split_active(SplitAxis::Horizontal, None, window, cx);
+                            ws.split_active(SplitAxis::Horizontal, None, None, window, cx);
                         })),
                     )
                     .child(
@@ -6885,10 +6899,10 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|ws, _: &SplitVertical, w, cx| {
-                ws.split_active(SplitAxis::Vertical, None, w, cx);
+                ws.split_active(SplitAxis::Vertical, None, None, w, cx);
             }))
             .on_action(cx.listener(|ws, _: &SplitHorizontal, w, cx| {
-                ws.split_active(SplitAxis::Horizontal, None, w, cx);
+                ws.split_active(SplitAxis::Horizontal, None, None, w, cx);
             }))
             .on_action(cx.listener(|ws, _: &EqualizeSplits, _, cx| {
                 ws.equalize_splits(cx);

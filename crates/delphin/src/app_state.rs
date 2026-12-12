@@ -184,8 +184,7 @@ pub fn open_workspace_window(
     } else {
         false
     };
-    let allow_restore =
-        is_first && initial_tab.is_none() && initial_cwd.is_none() && restore_session_if_first;
+    let allow_restore = is_first && initial_tab.is_none() && restore_session_if_first;
 
     let open_task = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
@@ -454,6 +453,7 @@ pub fn poll_app_background(cx: &mut App) {
     for h in &handles {
         let _ = h.update(cx, |ws, _, cx| {
             ws.sync_dark_mode(dark, cx);
+            ws.refresh_pane_cwds(cx);
             all_panes.extend(ws.pane_poll_infos(cx));
             if Some(*h) == active_h {
                 active_agy_session = ws.active_agy_session_id(cx);

@@ -159,6 +159,34 @@ impl Terminal {
         })
     }
 
+    /// The pane's directory right now, whether or not the shell reports it.
+    pub fn current_dir(&self) -> Option<String> {
+        let live = (!self.exited)
+            .then(|| crate::cwd::pty_cwd(self.raw_fd, self.child_pid))
+            .flatten();
+        let Some(live) = live else {
+            return self.cwd.clone();
+        };
+        // Keep the shell's own spelling when it names the same directory (symlinks).
+        if let Some(known) = &self.cwd
+            && Path::new(known).canonicalize().is_ok_and(|k| k == live)
+        {
+            return Some(known.clone());
+        }
+        Some(live.to_string_lossy().into_owned())
+    }
+
+    /// Bring `cwd` up to date and announce a change.
+    pub fn refresh_cwd(&mut self, cx: &mut Context<Self>) {
+        if let Some(cwd) = self.current_dir()
+            && self.cwd.as_deref() != Some(cwd.as_str())
+        {
+            self.cwd = Some(cwd.clone());
+            cx.emit(TerminalNotification::CwdChanged(cwd));
+            cx.notify();
+        }
+    }
+
     fn handle_event(&mut self, event: TermEvent, cx: &mut Context<Self>) {
         match event {
             TermEvent::Wakeup => {
