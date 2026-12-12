@@ -1,7 +1,20 @@
 //! Overlay modals: Command Palette (Cmd+Shift+P), Agent Launcher (Cmd+Shift+A), and Setup Wizard.
 
-use delphin_config::{WidgetConfig, WidgetDisplayMode, WidgetLocation};
+use delphin_config::{LayoutPreset, WidgetConfig, WidgetDisplayMode, WidgetLocation};
 use delphin_ipc::AgentKind;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupDraftField {
+    AppOpen,
+    NewWindow,
+    NewTab,
+}
+
+#[derive(Debug, Clone)]
+pub struct StartupDraft {
+    pub field: StartupDraftField,
+    pub value: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetDraftField {
@@ -108,6 +121,12 @@ pub enum PaletteCommand {
     CopyLastOutput,
     SendOutputToAgy,
     OpenSnippets,
+    OpenProjectSwitcher,
+    OpenShellHistory,
+    OpenLayouts,
+    SaveCurrentLayout,
+    ToggleZenMode,
+    ApplyLayoutPreset(LayoutPreset),
     SaveSession,
     RestoreSession,
     ToggleReplay,
@@ -256,6 +275,60 @@ pub const COMMAND_ITEMS: &[PaletteItem] = &[
         action_id: Some("open_snippets"),
         fallback_shortcut: "⌘⇧K",
         command: PaletteCommand::OpenSnippets,
+    },
+    PaletteItem {
+        title: "Project / Git Repo Switcher…",
+        action_id: Some("open_project_switcher"),
+        fallback_shortcut: "⌘⇧O",
+        command: PaletteCommand::OpenProjectSwitcher,
+    },
+    PaletteItem {
+        title: "Fuzzy Shell History…",
+        action_id: Some("open_shell_history"),
+        fallback_shortcut: "⌃⌘R",
+        command: PaletteCommand::OpenShellHistory,
+    },
+    PaletteItem {
+        title: "Workspace Layouts & Profiles…",
+        action_id: Some("open_layouts"),
+        fallback_shortcut: "⌘⇧L",
+        command: PaletteCommand::OpenLayouts,
+    },
+    PaletteItem {
+        title: "Save Current Window as Layout…",
+        action_id: None,
+        fallback_shortcut: "",
+        command: PaletteCommand::SaveCurrentLayout,
+    },
+    PaletteItem {
+        title: "Toggle Zen Focus Mode",
+        action_id: Some("toggle_zen_mode"),
+        fallback_shortcut: "⌘⇧Z",
+        command: PaletteCommand::ToggleZenMode,
+    },
+    PaletteItem {
+        title: "Layout Preset: Balanced",
+        action_id: None,
+        fallback_shortcut: "",
+        command: PaletteCommand::ApplyLayoutPreset(LayoutPreset::Balanced),
+    },
+    PaletteItem {
+        title: "Layout Preset: Minimal",
+        action_id: None,
+        fallback_shortcut: "",
+        command: PaletteCommand::ApplyLayoutPreset(LayoutPreset::Minimal),
+    },
+    PaletteItem {
+        title: "Layout Preset: Agent Command Center",
+        action_id: None,
+        fallback_shortcut: "",
+        command: PaletteCommand::ApplyLayoutPreset(LayoutPreset::AgentCenter),
+    },
+    PaletteItem {
+        title: "Layout Preset: Zen Focus",
+        action_id: None,
+        fallback_shortcut: "",
+        command: PaletteCommand::ApplyLayoutPreset(LayoutPreset::Zen),
     },
     PaletteItem {
         title: "Instant Replay (Scrub Screen)",
@@ -459,7 +532,9 @@ pub const AGENT_ITEMS: &[AgentLauncherItem] = &[
 pub enum SettingsTab {
     #[default]
     Appearance,
+    Layout,
     FontCursor,
+    Startup,
     ShellInput,
     Agents,
     Widgets,
@@ -567,6 +642,24 @@ pub enum OverlayMode {
     Snippets {
         query: String,
         selected: usize,
+    },
+    ProjectSwitcher {
+        query: String,
+        projects: Vec<crate::projects::ProjectEntry>,
+        loading: bool,
+        selected: usize,
+    },
+    ShellHistory {
+        query: String,
+        entries: Vec<crate::shell_history::HistoryEntry>,
+        loading: bool,
+        selected: usize,
+    },
+    Layouts {
+        query: String,
+        layouts: Vec<crate::layouts::SavedLayout>,
+        selected: usize,
+        saving_name: Option<String>,
     },
     InstantReplay {
         frames: Vec<Vec<String>>,

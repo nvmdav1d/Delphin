@@ -19,6 +19,7 @@ pub struct Config {
     pub option_as_meta: OptionAsMetaConfig,
     pub quick_terminal: QuickTerminalConfig,
     pub agents: AgentsConfig,
+    pub startup: StartupConfig,
     #[serde(default = "default_widgets")]
     pub widget: Vec<WidgetConfig>,
     #[serde(default)]
@@ -53,6 +54,7 @@ impl Default for Config {
             option_as_meta: OptionAsMetaConfig::Left,
             quick_terminal: QuickTerminalConfig::default(),
             agents: AgentsConfig::default(),
+            startup: StartupConfig::default(),
             widget: default_widgets(),
             trigger: Vec::new(),
             keybind: Vec::new(),
@@ -151,6 +153,123 @@ pub enum SidebarPosition {
     Left,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutPreset {
+    #[default]
+    Balanced,
+    Minimal,
+    AgentCenter,
+    Zen,
+    Custom,
+}
+
+impl LayoutPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::Minimal => "minimal",
+            Self::AgentCenter => "agent_center",
+            Self::Zen => "zen",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Balanced => "Balanced",
+            Self::Minimal => "Minimal",
+            Self::AgentCenter => "Agent Command Center",
+            Self::Zen => "Zen Focus",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TabCloseMode {
+    #[default]
+    Hover,
+    Always,
+    Active,
+}
+
+impl TabCloseMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hover => "hover",
+            Self::Always => "always",
+            Self::Active => "active",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct StartupConfig {
+    /// Master switch for startup scripts/commands.
+    pub enabled: bool,
+    /// Command or script path to run once when Delphin first opens.
+    pub on_app_open: Option<String>,
+    /// Command or script path to run in the first tab of each new window.
+    pub on_new_window: Option<String>,
+    /// Command or script path to run in each new tab.
+    pub on_new_tab: Option<String>,
+    /// Also run `on_new_tab` when splitting a new pane.
+    pub run_on_split: bool,
+    /// Short delay (ms) before writing the command to the interactive shell PTY.
+    pub delay_ms: u64,
+}
+
+impl Default for StartupConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            on_app_open: None,
+            on_new_window: None,
+            on_new_tab: None,
+            run_on_split: false,
+            delay_ms: 140,
+        }
+    }
+}
+
+/// Convert a configured startup command or script file path into a shell command string.
+/// If `raw` points to an existing file (supporting `~/` expansion), it is safely quoted and invoked.
+pub fn resolve_startup_command(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .map(|h| h.join(rest))
+    } else if trimmed.starts_with('/') {
+        Some(PathBuf::from(trimmed))
+    } else {
+        None
+    };
+    if let Some(path) = expanded
+        && path.is_file()
+    {
+        let escaped = path.to_string_lossy().replace('\'', "'\\''");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let is_exec = std::fs::metadata(&path)
+                .map(|m| (m.permissions().mode() & 0o111) != 0)
+                .unwrap_or(false);
+            if is_exec {
+                return Some(format!("'{escaped}'"));
+            }
+        }
+        return Some(format!("sh '{escaped}'"));
+    }
+    Some(trimmed.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WindowConfig {
@@ -166,14 +285,24 @@ pub struct WindowConfig {
     pub background_image: Option<String>,
     pub background_image_opacity: f32,
     pub accent_color: Option<String>,
+    pub layout_preset: LayoutPreset,
     pub tab_bar_style: TabBarStyle,
     pub tab_bar_height: f32,
+    pub hide_tab_bar_when_single: bool,
+    pub tab_show_index: bool,
+    pub tab_show_agent_badge: bool,
+    pub tab_show_close_button: TabCloseMode,
     pub show_statusbar: bool,
     pub statusbar_position: BarPosition,
+    pub statusbar_show_cwd: bool,
+    pub statusbar_show_pane_count: bool,
     pub sidebar_position: SidebarPosition,
     pub sidebar_width: f32,
     pub show_pane_headers: bool,
     pub inactive_pane_dim: f32,
+    pub pane_gap: f32,
+    pub pane_corner_radius: f32,
+    pub compact_chrome: bool,
 }
 
 impl Default for WindowConfig {
@@ -191,14 +320,24 @@ impl Default for WindowConfig {
             background_image: None,
             background_image_opacity: 0.22,
             accent_color: None,
+            layout_preset: LayoutPreset::Balanced,
             tab_bar_style: TabBarStyle::Pills,
             tab_bar_height: 38.0,
+            hide_tab_bar_when_single: false,
+            tab_show_index: true,
+            tab_show_agent_badge: true,
+            tab_show_close_button: TabCloseMode::Hover,
             show_statusbar: true,
             statusbar_position: BarPosition::Bottom,
+            statusbar_show_cwd: true,
+            statusbar_show_pane_count: true,
             sidebar_position: SidebarPosition::Right,
             sidebar_width: 268.0,
             show_pane_headers: true,
             inactive_pane_dim: 0.0,
+            pane_gap: 0.0,
+            pane_corner_radius: 0.0,
+            compact_chrome: false,
         }
     }
 }
@@ -540,6 +679,10 @@ impl Config {
         self.window.tab_bar_height = sanitize_f32(self.window.tab_bar_height, 38.0, 24.0, 64.0);
         self.window.sidebar_width = sanitize_f32(self.window.sidebar_width, 268.0, 180.0, 600.0);
         self.window.inactive_pane_dim = sanitize_f32(self.window.inactive_pane_dim, 0.0, 0.0, 0.85);
+        self.window.pane_gap = sanitize_f32(self.window.pane_gap, 0.0, 0.0, 20.0);
+        self.window.pane_corner_radius =
+            sanitize_f32(self.window.pane_corner_radius, 0.0, 0.0, 16.0);
+        self.startup.delay_ms = self.startup.delay_ms.clamp(20, 3_000);
         self.quick_terminal.height = sanitize_f32(self.quick_terminal.height, 0.4, 0.15, 0.95);
         self.scrollback = self.scrollback.min(500_000);
         if self.shell.trim().is_empty() {

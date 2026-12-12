@@ -228,6 +228,9 @@ pub struct PaneChrome {
     pub show_headers: bool,
     pub is_split: bool,
     pub inactive_dim: f32,
+    pub pane_gap: f32,
+    pub pane_corner_radius: f32,
+    pub compact_chrome: bool,
     pub spinner_char: &'static str,
 }
 
@@ -491,6 +494,9 @@ impl PaneNode {
             show_headers,
             is_split,
             inactive_dim,
+            pane_gap,
+            pane_corner_radius,
+            compact_chrome,
             spinner_char,
         } = chrome;
         match self {
@@ -551,7 +557,7 @@ impl PaneNode {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .h(px(24.0))
+                        .h(px(if compact_chrome { 20.0 } else { 24.0 }))
                         .px_2p5()
                         .bg(if is_active {
                             fg.opacity(0.06)
@@ -676,7 +682,18 @@ impl PaneNode {
                         .bg(dim_base.opacity(inactive_dim.clamp(0.0, 0.55)))
                 });
 
-                div()
+                let half_gap = if is_split {
+                    (pane_gap * 0.5).clamp(0.0, 10.0)
+                } else {
+                    0.0
+                };
+                let radius = if is_split || pane_corner_radius > 0.0 {
+                    pane_corner_radius.clamp(0.0, 16.0)
+                } else {
+                    0.0
+                };
+
+                let pane_inner = div()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
@@ -685,7 +702,16 @@ impl PaneNode {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .when(is_split && !show_headers, |el| {
+                    .when(radius > 0.5, |el| {
+                        el.rounded(px(radius))
+                            .border_1()
+                            .border_color(if is_active {
+                                accent.opacity(0.45)
+                            } else {
+                                fg.opacity(0.1)
+                            })
+                    })
+                    .when(is_split && !show_headers && radius <= 0.5, |el| {
                         el.border_t_2().border_color(if is_active {
                             accent.opacity(0.75)
                         } else {
@@ -709,8 +735,22 @@ impl PaneNode {
                             .overflow_hidden()
                             .child(view.clone())
                             .children(dim_overlay),
-                    )
-                    .into_any_element()
+                    );
+
+                if half_gap > 0.5 {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .w_full()
+                        .h_full()
+                        .flex()
+                        .p(px(half_gap))
+                        .child(pane_inner)
+                        .into_any_element()
+                } else {
+                    pane_inner.into_any_element()
+                }
             }
             Self::Split {
                 axis,

@@ -9,10 +9,11 @@ pub use edit::{
 };
 pub use schema::{
     AgentsConfig, AppearanceMode, BadgeMode, BarPosition, Config, CursorConfig, CursorStyle,
-    FontConfig, HooksConsent, KeybindConfig, OptionAsMetaConfig, QuickTerminalConfig,
-    SidebarPosition, SnippetConfig, TabBarStyle, TriggerConfig, WidgetConfig, WidgetDisplayMode,
-    WidgetKind, WidgetLocation, WindowConfig, default_config_dir, default_config_path,
-    default_widgets, load_config, parse_config_str, set_config_dir_override,
+    FontConfig, HooksConsent, KeybindConfig, LayoutPreset, OptionAsMetaConfig, QuickTerminalConfig,
+    SidebarPosition, SnippetConfig, StartupConfig, TabBarStyle, TabCloseMode, TriggerConfig,
+    WidgetConfig, WidgetDisplayMode, WidgetKind, WidgetLocation, WindowConfig, default_config_dir,
+    default_config_path, default_widgets, load_config, parse_config_str, resolve_startup_command,
+    set_config_dir_override,
 };
 pub use theme::{
     BUNDLED_THEMES, THEME_FAMILIES, Theme, ThemeSemanticColors, available_theme_names,
@@ -125,5 +126,50 @@ mod tests {
         set_config_dir_override(custom.clone());
         assert_eq!(default_config_dir(), custom);
         assert_eq!(default_config_path(), custom.join("config.toml"));
+    }
+
+    #[test]
+    fn parses_startup_and_layout_customization_config() {
+        let raw = r#"
+[startup]
+enabled = true
+on_app_open = "fastfetch"
+on_new_window = "clear && fastfetch"
+on_new_tab = "git status -sb"
+run_on_split = true
+delay_ms = 200
+
+[window]
+layout_preset = "minimal"
+hide_tab_bar_when_single = true
+tab_show_index = false
+tab_show_close_button = "active"
+pane_gap = 8.0
+pane_corner_radius = 10.0
+compact_chrome = true
+"#;
+        let (cfg, err) = parse_config_str(raw);
+        assert!(err.is_none(), "{err:?}");
+        assert!(cfg.startup.enabled);
+        assert_eq!(cfg.startup.on_app_open.as_deref(), Some("fastfetch"));
+        assert_eq!(
+            cfg.startup.on_new_window.as_deref(),
+            Some("clear && fastfetch")
+        );
+        assert_eq!(cfg.startup.on_new_tab.as_deref(), Some("git status -sb"));
+        assert!(cfg.startup.run_on_split);
+        assert_eq!(cfg.startup.delay_ms, 200);
+        assert_eq!(cfg.window.layout_preset, LayoutPreset::Minimal);
+        assert!(cfg.window.hide_tab_bar_when_single);
+        assert!(!cfg.window.tab_show_index);
+        assert_eq!(cfg.window.tab_show_close_button, TabCloseMode::Active);
+        assert_eq!(cfg.window.pane_gap, 8.0);
+        assert_eq!(cfg.window.pane_corner_radius, 10.0);
+        assert!(cfg.window.compact_chrome);
+        assert_eq!(
+            resolve_startup_command("  fastfetch  ").as_deref(),
+            Some("fastfetch")
+        );
+        assert_eq!(resolve_startup_command("   "), None);
     }
 }

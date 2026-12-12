@@ -10,10 +10,10 @@ use delphin_agents::{
 };
 use delphin_config::{
     AppearanceMode, BadgeMode, BarPosition, Config, ConfigWatcher, CursorStyle, HooksConsent,
-    KeybindConfig, OptionAsMetaConfig, SidebarPosition, TabBarStyle, Theme, WidgetConfig,
-    WidgetDisplayMode, WidgetKind, WidgetLocation, create_starter_custom_theme, default_config_dir,
-    default_config_path, load_config, load_theme, remove_config_key, save_keybinds_to_config,
-    save_widgets_to_config, update_config_file,
+    KeybindConfig, OptionAsMetaConfig, SidebarPosition, TabBarStyle, TabCloseMode, Theme,
+    WidgetConfig, WidgetDisplayMode, WidgetKind, WidgetLocation, create_starter_custom_theme,
+    default_config_dir, default_config_path, load_config, load_theme, remove_config_key,
+    save_keybinds_to_config, save_widgets_to_config, update_config_file,
 };
 use delphin_ipc::AgentKind;
 use delphin_macos::{
@@ -39,14 +39,14 @@ use crate::app_state::{
     refresh_agy_quota_async, send_to_pane_across_windows, set_tab_drop_highlight,
 };
 use crate::palette::{
-    AGENT_ITEMS, CloseTarget, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, WidgetDraft,
-    WidgetDraftField, filter_commands,
+    AGENT_ITEMS, CloseTarget, LaunchTarget, OverlayMode, PaletteCommand, SettingsTab, StartupDraft,
+    WidgetDraft, WidgetDraftField, filter_commands,
 };
 use crate::pane_tree::{
     FocusDir, PaneChrome, PaneNode, SplitAxis, Tab, cached_home, format_cwd_label,
     is_login_shell_name,
 };
-use crate::settings_ui::{SettingsColors, render_settings_panel};
+use crate::settings_ui::{SettingsColors, SettingsPanelState, render_settings_panel};
 use crate::widgets::{WidgetManager, run_widget_command_once};
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -274,18 +274,22 @@ pub struct Workspace {
     dark_mode: bool,
     theme: Theme,
     cached_palette: delphin_term::TerminalPalette,
+    cached_accent: Hsla,
     sock_path: String,
     pub tabs: Vec<Tab>,
-    active_tab: usize,
-    sidebar_open: bool,
+    pub(crate) active_tab: usize,
+    pub(crate) sidebar_open: bool,
     sidebar_anim_gen: u64,
     sidebar_added_width: f32,
     sidebar_expected_width: Option<f32>,
     focused_widget: Option<String>,
     sidebar_agent_tab: Option<AgentKind>,
     pub overlay: Option<OverlayMode>,
+    last_overlay_open: bool,
     recording_keybind: Option<String>,
     widget_draft: Option<WidgetDraft>,
+    pub(crate) startup_draft: Option<StartupDraft>,
+    pub(crate) zen_saved_window: Option<(bool, bool, bool, bool)>,
     pane_processes: HashMap<String, String>,
     subscribed_panes: HashSet<String>,
     closed_tabs: Vec<(Option<PathBuf>, Option<String>)>,
@@ -315,21 +319,40 @@ impl Focusable for Workspace {
     }
 }
 
+pub struct WorkspaceLaunchOpts {
+    pub sock_path: String,
+    pub initial_tab: Option<Tab>,
+    pub initial_cwd: Option<PathBuf>,
+    pub is_first_window: bool,
+    pub allow_restore: bool,
+    pub force_onboarding: bool,
+}
+
 impl Workspace {
     pub fn new_with(
-        sock_path: String,
-        initial_tab: Option<Tab>,
-        initial_cwd: Option<PathBuf>,
-        allow_restore: bool,
-        force_onboarding: bool,
+        opts: WorkspaceLaunchOpts,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let WorkspaceLaunchOpts {
+            sock_path,
+            initial_tab,
+            initial_cwd,
+            is_first_window,
+            allow_restore,
+            force_onboarding,
+        } = opts;
         let cfg_path = default_config_path();
         let (config, config_error) = load_config(&cfg_path);
         let dark_mode = is_dark_mode();
         let theme = resolve_theme(&config, dark_mode);
         let cached_palette = theme_to_palette(&theme);
+        let cached_accent = config
+            .window
+            .accent_color
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or(cached_palette.ansi[4]);
         let watcher = ConfigWatcher::watch(default_config_dir()).ok();
 
         if let Some(ref w) = watcher {
@@ -414,6 +437,7 @@ impl Workspace {
             dark_mode,
             theme,
             cached_palette,
+            cached_accent,
             sock_path,
             tabs: Vec::new(),
             active_tab: 0,
@@ -424,8 +448,11 @@ impl Workspace {
             focused_widget: None,
             sidebar_agent_tab: None,
             overlay: initial_overlay,
+            last_overlay_open: false,
             recording_keybind: None,
             widget_draft: None,
+            startup_draft: None,
+            zen_saved_window: None,
             pane_processes: HashMap::new(),
             subscribed_panes: HashSet::new(),
             closed_tabs: Vec::new(),
@@ -471,6 +498,21 @@ impl Workspace {
                 }
             } else {
                 let first_view = ws.spawn_pane(initial_cwd, None, cx);
+                let startup_cmd = if is_first_window {
+                    ws.config
+                        .startup
+                        .on_app_open
+                        .clone()
+                        .or_else(|| ws.config.startup.on_new_window.clone())
+                        .or_else(|| ws.config.startup.on_new_tab.clone())
+                } else {
+                    ws.config
+                        .startup
+                        .on_new_window
+                        .clone()
+                        .or_else(|| ws.config.startup.on_new_tab.clone())
+                };
+                ws.schedule_startup_script(&first_view, startup_cmd.as_deref(), cx);
                 let focus = first_view.read(cx).focus_handle(cx);
                 ws.tabs.push(Tab {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -575,7 +617,7 @@ impl Workspace {
         }
     }
 
-    fn spawn_pane(
+    pub(crate) fn spawn_pane(
         &mut self,
         cwd: Option<PathBuf>,
         command: Option<String>,
@@ -1007,6 +1049,13 @@ impl Workspace {
         self.config_error = err;
         self.theme = resolve_theme(&self.config, self.dark_mode);
         self.cached_palette = theme_to_palette(&self.theme);
+        self.cached_accent = self
+            .config
+            .window
+            .accent_color
+            .as_deref()
+            .and_then(parse_hex_color)
+            .unwrap_or(self.cached_palette.ansi[4]);
         self.sync_background_image(cx);
         self.apply_style_to_all_panes(cx);
         self.update_pane_badges(cx);
@@ -1675,8 +1724,13 @@ impl Workspace {
         command: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        let run_startup = command.is_none();
         let cwd = cwd.or_else(|| self.current_cwd(cx));
         let view = self.spawn_pane(cwd, command, cx);
+        if run_startup {
+            let script = self.config.startup.on_new_tab.clone();
+            self.schedule_startup_script(&view, script.as_deref(), cx);
+        }
         self.tabs.push(Tab {
             id: uuid::Uuid::new_v4().to_string(),
             custom_title: None,
@@ -1729,6 +1783,10 @@ impl Workspace {
             .current_dir()
             .map(PathBuf::from);
         let new_view = self.spawn_pane(cwd, None, cx);
+        if self.config.startup.run_on_split {
+            let script = self.config.startup.on_new_tab.clone();
+            self.schedule_startup_script(&new_view, script.as_deref(), cx);
+        }
         if let Some(tab) = self.tabs.get_mut(self.active_tab)
             && tab.root.split_target(&target, new_view.clone(), axis)
         {
@@ -1752,7 +1810,7 @@ impl Workspace {
         self.close_active_pane(window, cx);
     }
 
-    fn split_active(
+    pub(crate) fn split_active(
         &mut self,
         axis: SplitAxis,
         cwd: Option<PathBuf>,
@@ -1760,8 +1818,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let run_startup = command.is_none() && self.config.startup.run_on_split;
         let cwd = cwd.or_else(|| self.current_cwd(cx));
         let new_view = self.spawn_pane(cwd, command, cx);
+        if run_startup {
+            let script = self.config.startup.on_new_tab.clone();
+            self.schedule_startup_script(&new_view, script.as_deref(), cx);
+        }
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             let target = tab.active_pane.clone();
             if tab.root.split_target(&target, new_view.clone(), axis) {
@@ -2524,7 +2587,7 @@ impl Workspace {
         cx.defer(|_| delphin_macos::trim_memory());
     }
 
-    fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             self.active_tab = index;
             let focus = self.tabs[index].active_pane.read(cx).focus_handle(cx);
@@ -2704,6 +2767,30 @@ impl Workspace {
                 });
                 window.focus(&self.focus_handle, cx);
             }
+            PaletteCommand::OpenProjectSwitcher => {
+                self.open_project_switcher(window, cx);
+                return;
+            }
+            PaletteCommand::OpenShellHistory => {
+                self.open_shell_history(window, cx);
+                return;
+            }
+            PaletteCommand::OpenLayouts => {
+                self.open_layouts_overlay(window, cx);
+                return;
+            }
+            PaletteCommand::SaveCurrentLayout => {
+                self.open_save_layout_prompt(window, cx);
+                return;
+            }
+            PaletteCommand::ToggleZenMode => {
+                self.toggle_zen_mode(window, cx);
+                return;
+            }
+            PaletteCommand::ApplyLayoutPreset(preset) => {
+                self.apply_layout_preset(preset, window, cx);
+                return;
+            }
             PaletteCommand::SaveSession => {
                 self.save_session_to_disk(Some(window), cx);
                 self.show_toast("Workspace session saved".to_string(), cx);
@@ -2785,6 +2872,11 @@ impl Workspace {
             cx.notify();
             return true;
         }
+        if let Some(ref mut draft) = self.startup_draft {
+            draft.value.push_str(&clean);
+            cx.notify();
+            return true;
+        }
         let Some(ref mut mode) = self.overlay else {
             return false;
         };
@@ -2794,9 +2886,30 @@ impl Workspace {
                 query, selected, ..
             }
             | OverlayMode::PasteHistory { query, selected }
-            | OverlayMode::Snippets { query, selected } => {
+            | OverlayMode::Snippets { query, selected }
+            | OverlayMode::ProjectSwitcher {
+                query, selected, ..
+            }
+            | OverlayMode::ShellHistory {
+                query, selected, ..
+            } => {
                 query.push_str(&clean);
                 *selected = 0;
+                cx.notify();
+                true
+            }
+            OverlayMode::Layouts {
+                query,
+                selected,
+                saving_name,
+                ..
+            } => {
+                if let Some(name) = saving_name {
+                    name.push_str(&clean);
+                } else {
+                    query.push_str(&clean);
+                    *selected = 0;
+                }
                 cx.notify();
                 true
             }
@@ -2924,6 +3037,36 @@ impl Workspace {
                 && let Some(ref ch) = event.keystroke.key_char
             {
                 target.push_str(ch);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if let Some(ref mut draft) = self.startup_draft {
+            if key == "escape" {
+                self.startup_draft = None;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "enter" {
+                self.commit_startup_draft(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if event.keystroke.modifiers.platform && key == "v" {
+                if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    draft.value.push_str(&clip.replace(['\r', '\n'], " "));
+                }
+            } else if event.keystroke.modifiers.platform && key == "backspace" {
+                draft.value.clear();
+            } else if key == "backspace" {
+                draft.value.pop();
+            } else if !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.control
+                && let Some(ref ch) = event.keystroke.key_char
+            {
+                draft.value.push_str(ch);
             }
             cx.stop_propagation();
             cx.notify();
@@ -3275,6 +3418,169 @@ impl Workspace {
                 cx.stop_propagation();
                 cx.notify();
             }
+            OverlayMode::ProjectSwitcher {
+                query,
+                projects,
+                selected,
+                ..
+            } => {
+                let q = query.clone();
+                let filtered: Vec<PathBuf> = crate::overlays_extra::filter_projects(&q, projects)
+                    .into_iter()
+                    .map(|p| p.path.clone())
+                    .collect();
+                match key {
+                    "down" if !filtered.is_empty() => *selected = (*selected + 1) % filtered.len(),
+                    "up" if !filtered.is_empty() => {
+                        *selected = (*selected + filtered.len() - 1) % filtered.len()
+                    }
+                    "backspace" => {
+                        if cmd_clear {
+                            query.clear();
+                        } else {
+                            query.pop();
+                        }
+                        *selected = 0;
+                    }
+                    "enter" => {
+                        if let Some(path) = filtered.get(*selected).cloned() {
+                            let split = event.keystroke.modifiers.shift;
+                            let cd_in_place = event.keystroke.modifiers.alt;
+                            self.open_project_path(path, split, cd_in_place, window, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {
+                        if !event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.control
+                            && let Some(ref ch) = event.keystroke.key_char
+                        {
+                            query.push_str(ch);
+                            *selected = 0;
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            OverlayMode::ShellHistory {
+                query,
+                entries,
+                selected,
+                ..
+            } => {
+                let q = query.clone();
+                let filtered: Vec<String> = crate::overlays_extra::filter_history(&q, entries)
+                    .into_iter()
+                    .map(|e| e.command.clone())
+                    .collect();
+                match key {
+                    "down" if !filtered.is_empty() => *selected = (*selected + 1) % filtered.len(),
+                    "up" if !filtered.is_empty() => {
+                        *selected = (*selected + filtered.len() - 1) % filtered.len()
+                    }
+                    "backspace" => {
+                        if cmd_clear {
+                            query.clear();
+                        } else {
+                            query.pop();
+                        }
+                        *selected = 0;
+                    }
+                    "enter" => {
+                        if let Some(cmd) = filtered.get(*selected).cloned() {
+                            let execute = event.keystroke.modifiers.shift;
+                            self.insert_shell_history_command(&cmd, execute, window, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {
+                        if !event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.control
+                            && let Some(ref ch) = event.keystroke.key_char
+                        {
+                            query.push_str(ch);
+                            *selected = 0;
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            OverlayMode::Layouts {
+                query,
+                layouts,
+                selected,
+                saving_name,
+            } => {
+                if let Some(name) = saving_name {
+                    match key {
+                        "backspace" => {
+                            if cmd_clear {
+                                name.clear();
+                            } else {
+                                name.pop();
+                            }
+                        }
+                        "enter" => {
+                            self.confirm_save_layout(cx);
+                            cx.stop_propagation();
+                            return;
+                        }
+                        _ => {
+                            if !event.keystroke.modifiers.platform
+                                && !event.keystroke.modifiers.control
+                                && let Some(ref ch) = event.keystroke.key_char
+                            {
+                                name.push_str(ch);
+                            }
+                        }
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                let q = query.clone();
+                let base_cwd = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
+                let items = crate::overlays_extra::combined_layouts(layouts, &q, base_cwd);
+                match key {
+                    "down" if !items.is_empty() => *selected = (*selected + 1) % items.len(),
+                    "up" if !items.is_empty() => {
+                        *selected = (*selected + items.len() - 1) % items.len()
+                    }
+                    "backspace" => {
+                        if cmd_clear {
+                            query.clear();
+                        } else {
+                            query.pop();
+                        }
+                        *selected = 0;
+                    }
+                    "enter" => {
+                        if let Some((layout, _)) = items.get(*selected).cloned() {
+                            self.launch_saved_layout(&layout, window, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    _ => {
+                        if !event.keystroke.modifiers.platform
+                            && !event.keystroke.modifiers.control
+                            && let Some(ref ch) = event.keystroke.key_char
+                        {
+                            query.push_str(ch);
+                            *selected = 0;
+                        }
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
             OverlayMode::InstantReplay { frames, index } => {
                 match key {
                     "left" | "up" | "[" => {
@@ -3346,23 +3652,29 @@ impl Workspace {
             let active = idx == self.active_tab;
             let title = tab.title(&self.pane_processes, Some(agents), cx);
             let pane_count = tab.root.leaf_count();
-            let agent_indicator = tab.agent_state(agents, cx).map(|(_, state)| {
-                let dot_color = state_color(state);
-                if state == AgentState::Working {
-                    div()
-                        .text_xs()
-                        .text_color(dot_color)
-                        .child(SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(px(7.0))
-                        .h(px(7.0))
-                        .rounded_full()
-                        .bg(dot_color)
-                        .into_any_element()
-                }
-            });
+            let agent_indicator = self
+                .config
+                .window
+                .tab_show_agent_badge
+                .then(|| tab.agent_state(agents, cx))
+                .flatten()
+                .map(|(_, state)| {
+                    let dot_color = state_color(state);
+                    if state == AgentState::Working {
+                        div()
+                            .text_xs()
+                            .text_color(dot_color)
+                            .child(SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(7.0))
+                            .h(px(7.0))
+                            .rounded_full()
+                            .bg(dot_color)
+                            .into_any_element()
+                    }
+                });
 
             let split_badge = (pane_count > 1).then(|| {
                 div()
@@ -3388,6 +3700,18 @@ impl Workspace {
                     .child("!")
             });
 
+            let tab_index_badge = (self.config.window.tab_show_index && idx < 9).then(|| {
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(fg.opacity(if active { 0.52 } else { 0.34 }))
+                    .child(format!("{}", idx + 1))
+            });
+            let show_close_btn = match self.config.window.tab_show_close_button {
+                TabCloseMode::Always => true,
+                TabCloseMode::Active => active,
+                TabCloseMode::Hover => true,
+            };
             let tab_style = self.config.window.tab_bar_style;
             let tab_el = div()
                 .id(gpui::SharedString::from(format!("tab-{}", tab.id)))
@@ -3456,6 +3780,7 @@ impl Workspace {
                 } else {
                     gpui::FontWeight::NORMAL
                 })
+                .children(tab_index_badge)
                 .children(agent_indicator)
                 .children(danger_badge)
                 .child(
@@ -3467,21 +3792,38 @@ impl Workspace {
                         .child(title),
                 )
                 .children(split_badge)
-                .child(
+                .children(show_close_btn.then(|| {
+                    let close_opacity = match self.config.window.tab_show_close_button {
+                        TabCloseMode::Always => {
+                            if active {
+                                0.65
+                            } else {
+                                0.42
+                            }
+                        }
+                        TabCloseMode::Active => 0.65,
+                        TabCloseMode::Hover => {
+                            if active {
+                                0.5
+                            } else {
+                                0.2
+                            }
+                        }
+                    };
                     div()
                         .id(gpui::SharedString::from(format!("tab-close-{}", tab.id)))
                         .flex_shrink_0()
                         .px_1()
                         .rounded_sm()
-                        .text_color(fg.opacity(if active { 0.55 } else { 0.28 }))
+                        .text_color(fg.opacity(close_opacity))
                         .hover(|s| s.bg(fg.opacity(0.16)).text_color(fg))
                         .child("×")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |ws, _, window, cx| {
                             cx.stop_propagation();
                             ws.close_tab_at(idx, window, cx);
-                        })),
-                )
+                        }))
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |ws, ev: &gpui::MouseDownEvent, window, cx| {
@@ -3704,6 +4046,16 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
+                    .child(icon_btn("projects-btn", "⎇").on_click(cx.listener(
+                        |ws, _, window, cx| {
+                            ws.open_project_switcher(window, cx);
+                        },
+                    )))
+                    .child(icon_btn("layouts-btn", "◫").on_click(cx.listener(
+                        |ws, _, window, cx| {
+                            ws.open_layouts_overlay(window, cx);
+                        },
+                    )))
                     .child(icon_btn("settings-btn", "⚙").on_click(cx.listener(
                         |ws, _, window, cx| {
                             ws.overlay = Some(OverlayMode::Settings(SettingsTab::default()));
@@ -3737,10 +4089,14 @@ impl Workspace {
             })
             .unwrap_or_else(|| ("~".to_string(), 1));
 
-        let left_label = if pane_count > 1 {
-            format!("{cwd_display}  ·  {pane_count} panes")
-        } else {
-            cwd_display
+        let left_label = match (
+            self.config.window.statusbar_show_cwd,
+            self.config.window.statusbar_show_pane_count && pane_count > 1,
+        ) {
+            (true, true) => format!("{cwd_display}  ·  {pane_count} panes"),
+            (true, false) => cwd_display,
+            (false, true) => format!("{pane_count} panes"),
+            (false, false) => String::new(),
         };
 
         let is_light = fg.l < 0.5;
@@ -3958,7 +4314,11 @@ impl Workspace {
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .h(px(26.0))
+            .h(px(if self.config.window.compact_chrome {
+                21.0
+            } else {
+                26.0
+            }))
             .w_full()
             .px_3()
             .gap_3()
@@ -6571,16 +6931,99 @@ impl Workspace {
                     )
                     .into_any_element()
             }
+            OverlayMode::ProjectSwitcher {
+                query,
+                projects,
+                loading,
+                selected,
+            } => {
+                let open_cwds: HashSet<PathBuf> = self
+                    .tabs
+                    .iter()
+                    .filter_map(|t| {
+                        t.active_pane
+                            .read(cx)
+                            .terminal
+                            .read(cx)
+                            .cwd
+                            .as_deref()
+                            .map(PathBuf::from)
+                    })
+                    .collect();
+                crate::overlays_extra::render_project_switcher_modal(
+                    query,
+                    projects,
+                    *loading,
+                    *selected,
+                    &open_cwds,
+                    crate::overlays_extra::OverlayPaletteColors {
+                        bg,
+                        fg,
+                        accent,
+                        max_w: max_w(600.0),
+                        max_h: max_h(500.0),
+                    },
+                    cx,
+                )
+            }
+            OverlayMode::ShellHistory {
+                query,
+                entries,
+                loading,
+                selected,
+            } => crate::overlays_extra::render_shell_history_modal(
+                query,
+                entries,
+                *loading,
+                *selected,
+                crate::overlays_extra::OverlayPaletteColors {
+                    bg,
+                    fg,
+                    accent,
+                    max_w: max_w(640.0),
+                    max_h: max_h(500.0),
+                },
+                cx,
+            ),
+            OverlayMode::Layouts {
+                query,
+                layouts,
+                selected,
+                saving_name,
+            } => {
+                let base_cwd = self
+                    .tabs
+                    .get(self.active_tab)
+                    .and_then(|t| t.active_pane.read(cx).terminal.read(cx).cwd.clone());
+                crate::overlays_extra::render_layouts_modal(
+                    query,
+                    layouts,
+                    *selected,
+                    saving_name.as_deref(),
+                    base_cwd,
+                    crate::overlays_extra::OverlayPaletteColors {
+                        bg,
+                        fg,
+                        accent,
+                        max_w: max_w(580.0),
+                        max_h: max_h(500.0),
+                    },
+                    cx,
+                )
+            }
             OverlayMode::Settings(tab) => div()
                 .w(max_w(820.0))
                 .h(max_h(580.0))
                 .overflow_hidden()
                 .child(render_settings_panel(
-                    *tab,
+                    SettingsPanelState {
+                        active_tab: *tab,
+                        effective_dark: self.effective_dark_mode(),
+                        recording_keybind: self.recording_keybind.as_deref(),
+                        widget_draft: self.widget_draft.as_ref(),
+                        startup_draft: self.startup_draft.as_ref(),
+                    },
                     &self.config,
-                    self.effective_dark_mode(),
-                    self.recording_keybind.as_deref(),
-                    self.widget_draft.as_ref(),
                     SettingsColors { bg, fg, accent },
                     cx,
                 ))
@@ -6607,6 +7050,7 @@ impl Workspace {
                         cx.stop_propagation();
                         ws.overlay = None;
                         ws.widget_draft = None;
+                        ws.startup_draft = None;
                         ws.recording_keybind = None;
                         ws.focus_active_pane(window, cx);
                         cx.notify();
@@ -6655,24 +7099,22 @@ impl Render for Workspace {
         let palette = &self.cached_palette;
         let bg = palette.background;
         let fg = palette.foreground;
-        let accent = self
-            .config
-            .window
-            .accent_color
-            .as_deref()
-            .and_then(parse_hex_color)
-            .unwrap_or(palette.ansi[4]);
+        let accent = self.cached_accent;
 
         let overlay_open = self.overlay.is_some();
-        for tab in &self.tabs {
-            for leaf in tab.root.leaves() {
-                if leaf.read(cx).mouse_disabled != overlay_open {
-                    leaf.update(cx, |view, cx| view.set_mouse_disabled(overlay_open, cx));
+        if overlay_open != self.last_overlay_open {
+            self.last_overlay_open = overlay_open;
+            for tab in &self.tabs {
+                for leaf in tab.root.leaves() {
+                    if leaf.read(cx).mouse_disabled != overlay_open {
+                        leaf.update(cx, |view, cx| view.set_mouse_disabled(overlay_open, cx));
+                    }
                 }
             }
         }
 
         // Snapshot AppState once before any `cx.listener(...)` mutable borrows of `cx`.
+        let need_sessions = self.sidebar_open;
         let (
             sessions,
             agent_map,
@@ -6684,11 +7126,16 @@ impl Render for Workspace {
             waiting_count,
         ) = {
             let app = cx.global::<AppState>();
-            let sessions: Vec<AgentSession> = app.agents.sessions().into_iter().cloned().collect();
-            let agent_map: HashMap<String, AgentSession> = sessions
+            let raw_sessions = app.agents.sessions();
+            let agent_map: HashMap<String, AgentSession> = raw_sessions
                 .iter()
-                .map(|s| (s.pane_id.clone(), s.clone()))
+                .map(|s| (s.pane_id.clone(), (*s).clone()))
                 .collect();
+            let sessions: Vec<AgentSession> = if need_sessions {
+                raw_sessions.into_iter().cloned().collect()
+            } else {
+                Vec::new()
+            };
             let counts = app.agents.counts();
             let waiting_count = app.agents.waiting_count();
             let agy_snap = app.agy_usage.snapshot().clone();
@@ -6716,6 +7163,9 @@ impl Render for Workspace {
                 show_headers,
                 is_split,
                 inactive_dim: self.config.window.inactive_pane_dim,
+                pane_gap: self.config.window.pane_gap,
+                pane_corner_radius: self.config.window.pane_corner_radius,
+                compact_chrome: self.config.window.compact_chrome,
                 spinner_char: SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()],
             };
             if tab.zoomed && is_split {
@@ -6864,7 +7314,9 @@ impl Render for Workspace {
         });
 
         let viewport = window.viewport_size();
-        let tabbar = self.render_tabbar(bg, fg, accent, waiting_count, spinner_tick, cx);
+        let show_tabbar = !(self.config.window.hide_tab_bar_when_single && self.tabs.len() <= 1);
+        let tabbar = show_tabbar
+            .then(|| self.render_tabbar(bg, fg, accent, waiting_count, spinner_tick, cx));
         let top_statusbar = (self.config.window.show_statusbar
             && self.config.window.statusbar_position == BarPosition::Top)
             .then(|| {
@@ -6873,7 +7325,7 @@ impl Render for Workspace {
                     fg,
                     accent,
                     &agy_snap,
-                    agy_quota.as_ref(),
+                    agy_quota.as_deref(),
                     spinner_tick,
                     cx,
                 )
@@ -6886,7 +7338,7 @@ impl Render for Workspace {
                     fg,
                     accent,
                     &agy_snap,
-                    agy_quota.as_ref(),
+                    agy_quota.as_deref(),
                     spinner_tick,
                     cx,
                 )
@@ -6901,7 +7353,7 @@ impl Render for Workspace {
                 &sessions,
                 counts,
                 &agy_snap,
-                agy_quota.as_ref(),
+                agy_quota.as_deref(),
                 agy_quota_loading,
                 spinner_tick,
                 cx,
@@ -7158,6 +7610,18 @@ impl Render for Workspace {
             }
             cx.notify();
         }))
+        .on_action(cx.listener(|ws, _: &OpenProjectSwitcher, w, cx| {
+            ws.open_project_switcher(w, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &OpenShellHistory, w, cx| {
+            ws.open_shell_history(w, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &OpenLayouts, w, cx| {
+            ws.open_layouts_overlay(w, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &ToggleZenMode, w, cx| {
+            ws.toggle_zen_mode(w, cx);
+        }))
         .on_action(cx.listener(|ws, _: &SaveSession, w, cx| {
             ws.save_session_to_disk(Some(w), cx);
             ws.show_toast("Workspace session saved".to_string(), cx);
@@ -7214,7 +7678,7 @@ impl Render for Workspace {
             ws.save_session_to_disk(Some(w), cx);
             cx.quit();
         }))
-        .child(tabbar)
+        .children(tabbar)
         .children(top_statusbar)
         .child(
             div()
@@ -7419,7 +7883,7 @@ fn format_ago(updated_unix_secs: u64) -> String {
 
 /// Single-quote `raw` so it is literal in both POSIX shells (sh/bash/zsh) and fish.
 /// Fish treats `\` as an escape inside `'...'`, so both `'` and `\` are moved outside quotes.
-fn shell_quote(raw: &str) -> String {
+pub(crate) fn shell_quote(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('\'');
     for ch in raw.chars() {

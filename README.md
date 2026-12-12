@@ -111,6 +111,8 @@ footprint "$PID" | head -n 16
   - Embed images/GIFs via `delphin-notify --img <path>`, `⌘⇧I`, or **Option+Drop** (normal drag-and-drop shell-escapes file paths).
   - Optional animated GIF/image background wallpaper with configurable opacity.
 - **Hot-Reloaded TOML Config & Settings UI**: Edit `~/.config/delphin/config.toml` directly or via the responsive in-app Settings UI (`⌘,`) with comment-preserving `toml_edit` writes, 16 bundled Light/Dark themes with adaptive semantic colors, custom themes & shell widgets, and live keybind recording with conflict detection.
+- **Customizable Layouts, Chrome & Startup Scripts**: Switch one-click Layout Presets (`Balanced`, `Minimal`, `Agent Command Center`, `Zen Focus` `⌘⇧Z`), customize tab bar & statusbar items, pane gaps, corner radius, and compact density, and configure `[startup]` scripts (such as `fastfetch`) to run automatically on app open, new windows, or new tabs while keeping your interactive shell open.
+- **Saved Workspace Layouts, Project Switcher & Fuzzy Shell History**: Save and relaunch multi-pane/tab workspace profiles (`⌘⇧L`), fuzzy-jump across git repositories with zero-subprocess branch detection (`⌘⇧O`), and search deduplicated `zsh`/`fish`/`bash` history off-thread (`⌃⌘R`).
 
 ## Workspace Layout
 
@@ -143,6 +145,10 @@ open target/release/Delphin.app
 | Action | Shortcut |
 | --- | --- |
 | Command Palette | `⌘⇧P` |
+| Project / Git Repo Switcher | `⌘⇧O` |
+| Fuzzy Shell History | `⌃⌘R` |
+| Workspace Layouts & Profiles | `⌘⇧L` |
+| Toggle Zen Focus Mode | `⌘⇧Z` |
 | Agent Launcher | `⌘⇧A` |
 | Jump to Next Waiting Agent | `⌘⇧J` |
 | Toggle Agent & Widget Sidebar | `⌘⇧S` |

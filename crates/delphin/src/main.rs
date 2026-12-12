@@ -1,12 +1,18 @@
 mod actions;
 mod app_state;
+mod layouts;
 mod onboarding;
+mod overlays_extra;
 mod palette;
 mod pane_tree;
+mod projects;
 mod quick_terminal;
+mod settings_extra;
 mod settings_ui;
+mod shell_history;
 mod widgets;
 mod workspace;
+mod workspace_features;
 
 use std::path::PathBuf;
 use std::time::Duration;

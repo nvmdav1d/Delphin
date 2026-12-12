@@ -20,12 +20,14 @@ use gpui::{
 use crate::actions::{
     ACTION_SPECS, active_keys_for, format_display_shortcut, normalize_keybind_spec,
 };
-use crate::palette::{SettingsTab, WidgetDraft, WidgetDraftField};
+use crate::palette::{SettingsTab, StartupDraft, WidgetDraft, WidgetDraftField};
 use crate::workspace::Workspace;
 
 const NAV_ITEMS: &[(SettingsTab, &str, &str)] = &[
     (SettingsTab::Appearance, "◐", "Appearance"),
+    (SettingsTab::Layout, "◫", "Layout & Chrome"),
     (SettingsTab::FontCursor, "Aa", "Font & Cursor"),
+    (SettingsTab::Startup, "⚡", "Startup Scripts"),
     (SettingsTab::ShellInput, ">_", "Shell & Input"),
     (SettingsTab::Agents, "◎", "Agents & agy"),
     (SettingsTab::Widgets, "⊞", "Widgets & Panels"),
@@ -40,15 +42,28 @@ pub struct SettingsColors {
     pub accent: Hsla,
 }
 
+#[derive(Clone, Copy)]
+pub struct SettingsPanelState<'a> {
+    pub active_tab: SettingsTab,
+    pub effective_dark: bool,
+    pub recording_keybind: Option<&'a str>,
+    pub widget_draft: Option<&'a WidgetDraft>,
+    pub startup_draft: Option<&'a StartupDraft>,
+}
+
 pub fn render_settings_panel(
-    active_tab: SettingsTab,
+    state: SettingsPanelState<'_>,
     cfg: &Config,
-    effective_dark: bool,
-    recording_keybind: Option<&str>,
-    widget_draft: Option<&WidgetDraft>,
     colors: SettingsColors,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let SettingsPanelState {
+        active_tab,
+        effective_dark,
+        recording_keybind,
+        widget_draft,
+        startup_draft,
+    } = state;
     let SettingsColors { bg, fg, accent } = colors;
     let panel_bg = bg.opacity(0.98);
     let sidebar_bg = fg.opacity(0.04);
@@ -174,7 +189,15 @@ pub fn render_settings_panel(
 
     let (title, subtitle) = match active_tab {
         SettingsTab::Appearance => ("Appearance", "Themes, translucency, and window spacing"),
+        SettingsTab::Layout => (
+            "Layout & Chrome",
+            "One-click layout presets, tab bar & statusbar builder, and pane geometry",
+        ),
         SettingsTab::FontCursor => ("Font & Cursor", "Typography, ligatures, and cursor shape"),
+        SettingsTab::Startup => (
+            "Startup Scripts",
+            "Run commands like fastfetch or scripts on app open, new windows, and new tabs",
+        ),
         SettingsTab::ShellInput => (
             "Shell & Input",
             "Default login shell, Option key, and scrollback",
@@ -198,7 +221,11 @@ pub fn render_settings_panel(
 
     let body = match active_tab {
         SettingsTab::Appearance => render_appearance(cfg, effective_dark, fg, accent, cx),
+        SettingsTab::Layout => crate::settings_extra::render_layout_settings(cfg, fg, accent, cx),
         SettingsTab::FontCursor => render_font_cursor(cfg, bg, fg, accent, cx),
+        SettingsTab::Startup => {
+            crate::settings_extra::render_startup_settings(cfg, startup_draft, fg, accent, cx)
+        }
         SettingsTab::ShellInput => render_shell_input(cfg, fg, accent, cx),
         SettingsTab::Agents => render_agents(cfg, fg, accent, cx),
         SettingsTab::Widgets => render_widgets(cfg, widget_draft, fg, accent, cx),

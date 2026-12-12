@@ -1,6 +1,7 @@
 //! App-wide shared state (`AppState` global) coordinating multiple windows, agents, and the quick terminal.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use delphin_agents::{AgentRegistry, AgyQuotaSnapshot, AgyUsageTracker, fetch_agy_quota};
 use delphin_config::Config;
@@ -12,7 +13,7 @@ use gpui::{
 
 use crate::pane_tree::Tab;
 use crate::quick_terminal::QuickTerminalController;
-use crate::workspace::{Workspace, load_saved_window_bounds};
+use crate::workspace::{Workspace, WorkspaceLaunchOpts, load_saved_window_bounds};
 
 pub struct AppState {
     pub sock_path: String,
@@ -20,7 +21,7 @@ pub struct AppState {
     pub windows: Vec<WindowHandle<Workspace>>,
     pub agents: AgentRegistry,
     pub agy_usage: AgyUsageTracker,
-    pub agy_quota: Option<AgyQuotaSnapshot>,
+    pub agy_quota: Option<Arc<AgyQuotaSnapshot>>,
     pub agy_quota_loading: bool,
     pub quick_terminal: QuickTerminalController,
     pub spinner_tick: usize,
@@ -81,13 +82,15 @@ pub fn refresh_agy_quota_async(cx: &mut App) {
                         .agy_quota
                         .as_ref()
                         .is_some_and(|prev| prev.groups == snap.groups && prev.error.is_none());
-                    app.agy_quota = Some(snap);
+                    app.agy_quota = Some(Arc::new(snap));
                     changed = !same;
                 }
                 Err(err) => {
                     if let Some(prev) = app.agy_quota.as_mut() {
                         if prev.error.as_deref() != Some(err.as_str()) {
-                            prev.error = Some(err);
+                            let mut updated = (**prev).clone();
+                            updated.error = Some(err);
+                            *prev = Arc::new(updated);
                             changed = true;
                         }
                     } else {
@@ -95,11 +98,11 @@ pub fn refresh_agy_quota_async(cx: &mut App) {
                             .duration_since(std::time::UNIX_EPOCH)
                             .map(|d| d.as_secs())
                             .unwrap_or(0);
-                        app.agy_quota = Some(AgyQuotaSnapshot {
+                        app.agy_quota = Some(Arc::new(AgyQuotaSnapshot {
                             groups: Vec::new(),
                             fetched_unix_secs: now,
                             error: Some(err),
-                        });
+                        }));
                         changed = true;
                     }
                 }
@@ -189,11 +192,14 @@ pub fn open_workspace_window(
     let open_task = cx.open_window(options, move |window, cx| {
         cx.new(|cx| {
             Workspace::new_with(
-                sock_path,
-                initial_tab,
-                initial_cwd,
-                allow_restore,
-                force_onboarding,
+                WorkspaceLaunchOpts {
+                    sock_path,
+                    initial_tab,
+                    initial_cwd,
+                    is_first_window: is_first,
+                    allow_restore,
+                    force_onboarding,
+                },
                 window,
                 cx,
             )

@@ -68,6 +68,10 @@ actions!(
         PasteHistory,
         ReopenClosedTab,
         EmbedImage,
+        OpenProjectSwitcher,
+        OpenShellHistory,
+        OpenLayouts,
+        ToggleZenMode,
         Quit,
     ]
 );
@@ -228,6 +232,26 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
         id: "open_snippets",
         label: "Command Snippets",
         default_keys: "cmd-shift-k",
+    },
+    ActionSpec {
+        id: "open_project_switcher",
+        label: "Project / Repo Switcher",
+        default_keys: "cmd-shift-o",
+    },
+    ActionSpec {
+        id: "open_shell_history",
+        label: "Shell History Palette",
+        default_keys: "ctrl-cmd-r",
+    },
+    ActionSpec {
+        id: "open_layouts",
+        label: "Workspace Layouts & Profiles",
+        default_keys: "cmd-shift-l",
+    },
+    ActionSpec {
+        id: "toggle_zen_mode",
+        label: "Toggle Zen Focus Mode",
+        default_keys: "cmd-shift-z",
     },
     ActionSpec {
         id: "toggle_replay",
@@ -692,6 +716,14 @@ fn build_binding(keys: &str, action: &str) -> Option<KeyBinding> {
         "copy_last_output" => KeyBinding::new(leaked, CopyLastOutput, KEY_CTX),
         "send_output_to_agy" => KeyBinding::new(leaked, SendOutputToAgy, KEY_CTX),
         "open_snippets" => KeyBinding::new(leaked, OpenSnippets, KEY_CTX),
+        "open_project_switcher" | "projects" => {
+            KeyBinding::new(leaked, OpenProjectSwitcher, KEY_CTX)
+        }
+        "open_shell_history" | "shell_history" => {
+            KeyBinding::new(leaked, OpenShellHistory, KEY_CTX)
+        }
+        "open_layouts" | "layouts" => KeyBinding::new(leaked, OpenLayouts, KEY_CTX),
+        "toggle_zen_mode" | "zen_mode" => KeyBinding::new(leaked, ToggleZenMode, KEY_CTX),
         "save_session" => KeyBinding::new(leaked, SaveSession, KEY_CTX),
         "restore_session" => KeyBinding::new(leaked, RestoreSession, KEY_CTX),
         "toggle_replay" => KeyBinding::new(leaked, ToggleReplay, KEY_CTX),
