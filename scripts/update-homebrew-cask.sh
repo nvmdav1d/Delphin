@@ -11,13 +11,21 @@ if [ ! -f "$DMG_PATH" ]; then
     exit 1
 fi
 
-SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
 URL="https://github.com/nvmdav1d/Delphin/releases/download/${TAG}/Delphin-macos-arm64.dmg"
+
+if [ "$TAG" = "latest" ]; then
+    VERSION_LINE='  version :latest'
+    SHA_LINE='  sha256 :no_check'
+else
+    SHA256="$(shasum -a 256 "$DMG_PATH" | awk '{print $1}')"
+    VERSION_LINE="  version \"$VERSION\""
+    SHA_LINE="  sha256 \"$SHA256\""
+fi
 
 cat > "$CASK_FILE" <<EOF
 cask "delphin" do
-  version "$VERSION"
-  sha256 "$SHA256"
+$VERSION_LINE
+$SHA_LINE
 
   url "$URL"
   name "Delphin"
@@ -25,7 +33,7 @@ cask "delphin" do
   homepage "https://nvmdav1d.github.io/Delphin/"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Delphin.app"
   binary "#{appdir}/Delphin.app/Contents/MacOS/delphin-notify"
@@ -44,4 +52,4 @@ cask "delphin" do
 end
 EOF
 
-echo "Updated $CASK_FILE (version=$VERSION, tag=$TAG, sha256=$SHA256)"
+echo "Updated $CASK_FILE (tag=$TAG)"

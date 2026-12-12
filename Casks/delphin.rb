@@ -1,6 +1,6 @@
 cask "delphin" do
-  version "0.1.0"
-  sha256 "4fbf2e306cb79545faa1d5f843c946f63aa1aec9e7df6a975176de04a13b08dc"
+  version :latest
+  sha256 :no_check
 
   url "https://github.com/nvmdav1d/Delphin/releases/download/latest/Delphin-macos-arm64.dmg"
   name "Delphin"
@@ -8,7 +8,7 @@ cask "delphin" do
   homepage "https://nvmdav1d.github.io/Delphin/"
 
   depends_on arch: :arm64
-  depends_on macos: ">= :ventura"
+  depends_on macos: :ventura
 
   app "Delphin.app"
   binary "#{appdir}/Delphin.app/Contents/MacOS/delphin-notify"
