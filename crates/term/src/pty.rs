@@ -10,7 +10,9 @@ use alacritty_terminal::event::{Event as AlacrittyEvent, EventListener, OnResize
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config as TermConfig, Term};
-use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite, Options, Pty, Shell};
+use alacritty_terminal::tty::{
+    self, ChildEvent, EventedPty, EventedReadWrite, Options, Pty, Shell,
+};
 use anyhow::{Context, Result};
 use polling::{Event as PollEvent, PollMode, Poller};
 
@@ -208,7 +210,10 @@ pub fn spawn_pty(opts: &SpawnOptions) -> Result<SpawnedPty> {
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
     env.insert("TERM_PROGRAM".into(), "delphin".into());
-    env.insert("TERM_PROGRAM_VERSION".into(), env!("CARGO_PKG_VERSION").into());
+    env.insert(
+        "TERM_PROGRAM_VERSION".into(),
+        env!("CARGO_PKG_VERSION").into(),
+    );
     env.insert("DELPHIN_PANE_ID".into(), opts.pane_id.clone());
     if let Some(ref sock) = opts.sock_path {
         env.insert("DELPHIN_SOCK".into(), sock.clone());
@@ -229,7 +234,11 @@ pub fn spawn_pty(opts: &SpawnOptions) -> Result<SpawnedPty> {
         .working_directory
         .clone()
         .filter(|p| p.as_os_str() != "/")
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.exists()));
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+        });
 
     let pty_opts = Options {
         shell: Some(Shell::new(opts.shell.clone(), opts.shell_args.clone())),
@@ -263,7 +272,11 @@ pub fn spawn_pty(opts: &SpawnOptions) -> Result<SpawnedPty> {
         cols: opts.size.num_cols as usize,
         rows: opts.size.num_lines as usize,
     };
-    let term = Arc::new(FairMutex::new(Term::new(term_config, &grid_size, proxy.clone())));
+    let term = Arc::new(FairMutex::new(Term::new(
+        term_config,
+        &grid_size,
+        proxy.clone(),
+    )));
 
     let event_loop = EventLoop::new(term.clone(), proxy, tracked, true, false)
         .context("failed to create alacritty EventLoop")?;

@@ -96,7 +96,10 @@ pub fn format_cwd_label(cwd: &str, home: Option<&str>) -> String {
     if trimmed.is_empty() {
         return "/".to_string();
     }
-    if let Some(h) = home.map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) {
+    if let Some(h) = home
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
         if trimmed == h {
             return "~".to_string();
         }
@@ -121,7 +124,12 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn is_generic_osc_title(title: &str, cwd: Option<&str>, home: Option<&str>, user: Option<&str>) -> bool {
+fn is_generic_osc_title(
+    title: &str,
+    cwd: Option<&str>,
+    home: Option<&str>,
+    user: Option<&str>,
+) -> bool {
     let t = title.trim();
     if t.is_empty() || t.eq_ignore_ascii_case("delphin") || t == "~" || t == "/" {
         return true;
@@ -179,7 +187,10 @@ pub fn compute_tab_title(
         };
     }
 
-    if let Some(proc) = proc_name.map(str::trim).filter(|p| !p.is_empty() && !is_login_shell_name(p)) {
+    if let Some(proc) = proc_name
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !is_login_shell_name(p))
+    {
         // If an app (e.g. nvim, ssh) set a descriptive OSC title, use it when concise.
         let osc = osc_title.trim();
         if !is_generic_osc_title(osc, cwd, home, user) {
@@ -287,14 +298,10 @@ impl PaneNode {
             return None;
         }
 
-        if in_first
-            && let Some(found) = first.neighbor_in_direction(active, dir)
-        {
+        if in_first && let Some(found) = first.neighbor_in_direction(active, dir) {
             return Some(found);
         }
-        if in_second
-            && let Some(found) = second.neighbor_in_direction(active, dir)
-        {
+        if in_second && let Some(found) = second.neighbor_in_direction(active, dir) {
             return Some(found);
         }
 
@@ -514,7 +521,9 @@ impl PaneNode {
                         (AgentState::Done, false) => delphin_term::hex(0xa6e3a1),
                     };
                     let mut text = match sess.state {
-                        AgentState::Working => format!("{spinner_char} {}", sess.agent.display_name()),
+                        AgentState::Working => {
+                            format!("{spinner_char} {}", sess.agent.display_name())
+                        }
                         _ => sess.agent.display_name().to_string(),
                     };
                     if let Some(ref tool) = sess.current_tool {
@@ -655,7 +664,11 @@ impl PaneNode {
                         )
                 });
 
-                let dim_base = if is_light { gpui::white() } else { gpui::black() };
+                let dim_base = if is_light {
+                    gpui::white()
+                } else {
+                    gpui::black()
+                };
                 let dim_overlay = (is_split && !is_active && inactive_dim > 0.005).then(|| {
                     div()
                         .absolute()
@@ -859,7 +872,14 @@ mod tests {
             "~"
         );
         assert_eq!(
-            compute_tab_title(None, Some("zsh"), home, "fish /Users/davidguenthner", home, user),
+            compute_tab_title(
+                None,
+                Some("zsh"),
+                home,
+                "fish /Users/davidguenthner",
+                home,
+                user
+            ),
             "~"
         );
         assert_eq!(
@@ -867,7 +887,14 @@ mod tests {
             "/"
         );
         assert_eq!(
-            compute_tab_title(None, Some("fish"), Some("/Users/davidguenthner/Desktop"), "delphin", home, user),
+            compute_tab_title(
+                None,
+                Some("fish"),
+                Some("/Users/davidguenthner/Desktop"),
+                "delphin",
+                home,
+                user
+            ),
             "~/Desktop"
         );
         assert_eq!(

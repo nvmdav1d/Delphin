@@ -10,7 +10,9 @@ pub use agy_usage::{
     QuotaGroup, fetch_agy_quota, format_reset_countdown, format_tokens, model_context_limit,
     parse_agy_usage_json, parse_claude_transcript,
 };
-pub use detect::{classify_process, detect_foreground_agent, foreground_process_name, is_shell_proc};
+pub use detect::{
+    classify_process, detect_foreground_agent, foreground_process_name, is_shell_proc,
+};
 pub use hook_parse::{ParsedHook, parse_hook_payload};
 pub use install::{
     AgentInstallStatus, HookTarget, all_known_targets, detect_installed_targets,
@@ -171,7 +173,11 @@ mod tests {
             let first = std::fs::read_to_string(&t.config_path).unwrap();
             install_target(t).unwrap();
             let second = std::fs::read_to_string(&t.config_path).unwrap();
-            assert_eq!(first, second, "installer for {:?} must be idempotent", t.agent);
+            assert_eq!(
+                first, second,
+                "installer for {:?} must be idempotent",
+                t.agent
+            );
         }
         assert!(tmp.join("claude.json.delphin-bak").exists());
 
@@ -208,11 +214,19 @@ mod tests {
             Some(AgentKind::Claude)
         );
         assert_eq!(
-            classify_process("node", "/opt/homebrew/bin/node", &["node".into(), "/usr/local/bin/codex".into()]),
+            classify_process(
+                "node",
+                "/opt/homebrew/bin/node",
+                &["node".into(), "/usr/local/bin/codex".into()]
+            ),
             Some(AgentKind::Codex)
         );
         assert_eq!(
-            classify_process("node", "/opt/homebrew/bin/node", &["node".into(), "/opt/homebrew/bin/gemini".into()]),
+            classify_process(
+                "node",
+                "/opt/homebrew/bin/node",
+                &["node".into(), "/opt/homebrew/bin/gemini".into()]
+            ),
             Some(AgentKind::Gemini)
         );
         // Must not false-positive when editing/inspecting files in a directory named after an agent.
@@ -230,11 +244,7 @@ mod tests {
         );
         // Native Claude binary installed under ~/.local/share/claude/versions/...
         assert_eq!(
-            classify_process(
-                "2.1.0",
-                "/Users/me/.local/share/claude/versions/2.1.0",
-                &[]
-            ),
+            classify_process("2.1.0", "/Users/me/.local/share/claude/versions/2.1.0", &[]),
             Some(AgentKind::Claude)
         );
     }

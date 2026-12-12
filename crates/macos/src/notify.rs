@@ -113,6 +113,7 @@ pub fn send_notification(id: &str, title: &str, body: &str) {
     content.setBody(&NSString::from_str(body));
 
     let req_id = NSString::from_str(id);
-    let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&req_id, &content, None);
+    let request =
+        UNNotificationRequest::requestWithIdentifier_content_trigger(&req_id, &content, None);
     center.addNotificationRequest_withCompletionHandler(&request, None);
 }

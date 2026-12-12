@@ -54,20 +54,34 @@ pub fn is_agent_installed(home: &Path, agent: AgentKind) -> bool {
                 || home.join(".gemini").join("antigravity").exists()
                 || command_exists("agy")
         }
-        AgentKind::Gemini => home.join(".gemini").join("settings.json").exists() || command_exists("gemini"),
+        AgentKind::Gemini => {
+            home.join(".gemini").join("settings.json").exists() || command_exists("gemini")
+        }
     }
 }
 
 pub fn inspect_agent_statuses(home: &Path) -> Vec<AgentInstallStatus> {
     let specs = [
-        (AgentKind::Agy, home.join(".gemini").join("config").join("hooks.json")),
-        (AgentKind::Claude, home.join(".claude").join("settings.json")),
+        (
+            AgentKind::Agy,
+            home.join(".gemini").join("config").join("hooks.json"),
+        ),
+        (
+            AgentKind::Claude,
+            home.join(".claude").join("settings.json"),
+        ),
         (AgentKind::Codex, home.join(".codex").join("config.toml")),
         (
             AgentKind::Opencode,
-            home.join(".config").join("opencode").join("plugins").join("delphin.ts"),
+            home.join(".config")
+                .join("opencode")
+                .join("plugins")
+                .join("delphin.ts"),
         ),
-        (AgentKind::Gemini, home.join(".gemini").join("settings.json")),
+        (
+            AgentKind::Gemini,
+            home.join(".gemini").join("settings.json"),
+        ),
     ];
     specs
         .into_iter()
@@ -129,9 +143,9 @@ pub fn detect_installed_targets(home: &Path) -> Vec<HookTarget> {
 }
 
 fn command_exists(bin: &str) -> bool {
-    if std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
-    }) {
+    if std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file()))
+    {
         return true;
     }
     let mut extra_dirs = vec![
@@ -189,7 +203,9 @@ pub fn remove_all(home: &Path) -> Result<Vec<PathBuf>> {
                 .config_path
                 .parent()
                 .and_then(|p| p.parent())
-                .is_some_and(|opencode_dir| opencode_dir.join("plugin").join("delphin.ts").exists());
+                .is_some_and(|opencode_dir| {
+                    opencode_dir.join("plugin").join("delphin.ts").exists()
+                });
         let has_marker = target.config_path.exists()
             && (target.agent == AgentKind::Opencode
                 || std::fs::read_to_string(&target.config_path)
@@ -245,8 +261,7 @@ fn backup_once(path: &Path) -> Result<()> {
     bak.push(".delphin-bak");
     let bak_path = PathBuf::from(bak);
     if !bak_path.exists() {
-        std::fs::copy(path, &bak_path)
-            .with_context(|| format!("backing up {}", path.display()))?;
+        std::fs::copy(path, &bak_path).with_context(|| format!("backing up {}", path.display()))?;
     }
     Ok(())
 }
@@ -254,7 +269,9 @@ fn backup_once(path: &Path) -> Result<()> {
 fn read_json_or_empty(path: &Path) -> Result<Value> {
     match std::fs::read_to_string(path) {
         Ok(raw) if raw.trim().is_empty() => Ok(Value::Object(Map::new())),
-        Ok(raw) => serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display())),
+        Ok(raw) => {
+            serde_json::from_str(&raw).with_context(|| format!("parsing {}", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
         Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
     }
@@ -490,7 +507,8 @@ fn install_opencode(path: &Path) -> Result<()> {
 
     let raw_bin = resolve_notify_bin();
     let unquoted_bin = raw_bin.trim_matches('"');
-    let bin_json = serde_json::to_string(unquoted_bin).unwrap_or_else(|_| "\"delphin-notify\"".into());
+    let bin_json =
+        serde_json::to_string(unquoted_bin).unwrap_or_else(|_| "\"delphin-notify\"".into());
 
     let plugin_ts = format!(
         r#"// Auto-installed by Delphin terminal (delphin-notify)

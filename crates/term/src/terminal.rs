@@ -43,8 +43,14 @@ pub enum TerminalNotification {
     TitleChanged(String),
     CwdChanged(String),
     Bell,
-    OscNotification { title: Option<String>, body: String },
-    CommandFinished { duration_secs: u64, exit_code: Option<i32> },
+    OscNotification {
+        title: Option<String>,
+        body: String,
+    },
+    CommandFinished {
+        duration_secs: u64,
+        exit_code: Option<i32>,
+    },
     Exited(Option<i32>),
     OutputActivity,
     UserInput(Vec<u8>),
@@ -168,7 +174,8 @@ impl Terminal {
                     // Micro-coalesce PTY bursts (4ms for interactive typing so fish/zsh
                     // hide-cursor + redraw + show-cursor land in one atomic frame; 12ms
                     // during sustained streaming output to prevent redraw storms).
-                    let delay_ms = if self.last_wakeup_notify.elapsed() < Duration::from_millis(32) {
+                    let delay_ms = if self.last_wakeup_notify.elapsed() < Duration::from_millis(32)
+                    {
                         12
                     } else {
                         4
@@ -384,8 +391,8 @@ impl Terminal {
         let (anchor_abs_line, col) = {
             let mut guard = self.term.lock();
             let col = guard.grid().cursor.point.column.0;
-            let mut anchor = guard.grid().history_size()
-                + guard.grid().cursor.point.line.0.max(0) as usize;
+            let mut anchor =
+                guard.grid().history_size() + guard.grid().cursor.point.line.0.max(0) as usize;
             if move_cursor && height_rows > 1 {
                 let mut parser: Processor = Processor::new();
                 let mut rem = height_rows.saturating_sub(1);
@@ -395,8 +402,8 @@ impl Terminal {
                     parser.advance(&mut *guard, &LFS[..chunk]);
                     rem -= chunk;
                 }
-                let final_abs = guard.grid().history_size()
-                    + guard.grid().cursor.point.line.0.max(0) as usize;
+                let final_abs =
+                    guard.grid().history_size() + guard.grid().cursor.point.line.0.max(0) as usize;
                 anchor = final_abs.saturating_sub(height_rows.saturating_sub(1));
             }
             (anchor, col)
@@ -610,7 +617,11 @@ impl Terminal {
             let top = grid.topmost_line();
             let bottom = grid.bottommost_line();
             let last_col = Column(grid.columns().saturating_sub(1));
-            let mut sel = Selection::new(SelectionType::Lines, TermPoint::new(top, Column(0)), Side::Left);
+            let mut sel = Selection::new(
+                SelectionType::Lines,
+                TermPoint::new(top, Column(0)),
+                Side::Left,
+            );
             sel.update(TermPoint::new(bottom, last_col), Side::Right);
             guard.selection = Some(sel);
         }
@@ -644,7 +655,12 @@ impl Terminal {
                 }
                 let ch = cell.c;
                 let c = if ch == '\0' { ' ' } else { ch };
-                let col_end = col + if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+                let col_end = col
+                    + if cell.flags.contains(Flags::WIDE_CHAR) {
+                        2
+                    } else {
+                        1
+                    };
                 let start_b = text.len();
                 if c.is_ascii() {
                     text.push(c.to_ascii_lowercase());
@@ -661,9 +677,10 @@ impl Terminal {
             while let Some(pos) = text[offset..].find(&q) {
                 let b_start = offset + pos;
                 let b_end = b_start + q.len();
-                if let (Some(&(col_start, _)), Some(&(_, col_end))) =
-                    (byte_to_col.get(b_start), byte_to_col.get(b_end.saturating_sub(1)))
-                {
+                if let (Some(&(col_start, _)), Some(&(_, col_end))) = (
+                    byte_to_col.get(b_start),
+                    byte_to_col.get(b_end.saturating_sub(1)),
+                ) {
                     matches.push(SearchMatch {
                         line: line_i,
                         col_start,
@@ -836,8 +853,7 @@ impl Terminal {
         if let Some(url) = parse_url_token(cleaned) {
             return Some((start, end, TerminalLink::Url(url)));
         }
-        parse_file_link_token(cleaned, self.cwd.as_deref())
-            .map(|link| (start, end, link))
+        parse_file_link_token(cleaned, self.cwd.as_deref()).map(|link| (start, end, link))
     }
 
     pub fn copy_selection(&self) -> Option<String> {
@@ -852,7 +868,13 @@ impl Terminal {
         }
     }
 
-    pub fn start_selection(&mut self, col: usize, row: usize, kind: SelectionType, cx: &mut Context<Self>) {
+    pub fn start_selection(
+        &mut self,
+        col: usize,
+        row: usize,
+        kind: SelectionType,
+        cx: &mut Context<Self>,
+    ) {
         let mut guard = self.term.lock();
         let max_col = guard.grid().columns().saturating_sub(1);
         let max_row = guard.grid().screen_lines().saturating_sub(1);
@@ -886,7 +908,8 @@ impl Terminal {
             let old_offset = guard.grid().display_offset();
             guard.scroll_display(Scroll::Delta(delta));
             let new_offset = guard.grid().display_offset();
-            self.cached_display_offset.store(new_offset, Ordering::Relaxed);
+            self.cached_display_offset
+                .store(new_offset, Ordering::Relaxed);
             drop(guard);
             if new_offset != old_offset {
                 cx.notify();
@@ -916,7 +939,13 @@ impl Terminal {
         }
     }
 
-    pub fn needs_resize(&self, cols: usize, rows: usize, cell_width: u16, cell_height: u16) -> bool {
+    pub fn needs_resize(
+        &self,
+        cols: usize,
+        rows: usize,
+        cell_width: u16,
+        cell_height: u16,
+    ) -> bool {
         let cols = cols.max(2);
         let rows = rows.max(1);
         cols != self.cols
@@ -1121,7 +1150,11 @@ mod tests {
     fn feeds_fish_session_into_term_grid() {
         let (tx, _rx) = smol::channel::unbounded();
         let proxy = EventProxy::new(tx);
-        let mut term = Term::new(TermConfig::default(), &GridSize { cols: 40, rows: 10 }, proxy);
+        let mut term = Term::new(
+            TermConfig::default(),
+            &GridSize { cols: 40, rows: 10 },
+            proxy,
+        );
         let mut parser: Processor = Processor::new();
         let sample = b"\x1b[32muser@mac\x1b[0m ~/proj> echo hello\r\nhello\r\n";
         parser.advance(&mut term, sample);
@@ -1134,7 +1167,11 @@ mod tests {
                 lines[row as usize].push(cell.cell.c);
             }
         }
-        assert!(lines[0].trim_end().starts_with("user@mac ~/proj> echo hello"));
+        assert!(
+            lines[0]
+                .trim_end()
+                .starts_with("user@mac ~/proj> echo hello")
+        );
         assert_eq!(lines[1].trim_end(), "hello");
     }
 

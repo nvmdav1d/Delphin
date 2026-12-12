@@ -49,8 +49,11 @@ pub fn parse_hook_payload(
         ],
     );
     let cwd = str_field(&val, &["cwd", "working_directory", "directory"]);
-    let message = str_field(&val, &["message", "last-assistant-message", "title", "reason"])
-        .map(|m| truncate_chars(&m, 512));
+    let message = str_field(
+        &val,
+        &["message", "last-assistant-message", "title", "reason"],
+    )
+    .map(|m| truncate_chars(&m, 512));
     let tool_name = str_field(&val, &["tool_name", "tool", "toolName"]);
 
     Some(ParsedHook {

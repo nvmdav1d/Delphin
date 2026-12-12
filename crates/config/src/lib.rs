@@ -7,7 +7,6 @@ pub use edit::{
     remove_config_key, remove_toml_value, save_keybinds_to_config, save_widgets_to_config,
     set_toml_value, update_config_file,
 };
-pub use toml_edit::Value as TomlValue;
 pub use schema::{
     AgentsConfig, AppearanceMode, BadgeMode, BarPosition, Config, CursorConfig, CursorStyle,
     FontConfig, HooksConsent, KeybindConfig, OptionAsMetaConfig, QuickTerminalConfig,
@@ -19,6 +18,7 @@ pub use theme::{
     BUNDLED_THEMES, THEME_FAMILIES, Theme, ThemeSemanticColors, available_theme_names,
     create_starter_custom_theme, custom_theme_names, load_theme,
 };
+pub use toml_edit::Value as TomlValue;
 pub use watch::ConfigWatcher;
 
 #[cfg(test)]

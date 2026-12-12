@@ -38,8 +38,9 @@ where
     S: AsRef<str>,
 {
     let mut opts = LaunchOptions {
-        force_onboarding: env_first_start
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")),
+        force_onboarding: env_first_start.is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        }),
         config_dir: None,
     };
     let mut iter = args.into_iter().skip(1);
@@ -91,7 +92,9 @@ fn main() {
                     (Some(srv), Some(rx))
                 }
                 Err(err2) => {
-                    eprintln!("delphin: fallback IPC socket bind failed ({err2}); running without IPC");
+                    eprintln!(
+                        "delphin: fallback IPC socket bind failed ({err2}); running without IPC"
+                    );
                     (None, None)
                 }
             }
@@ -127,7 +130,11 @@ fn main() {
         // Keep IPC server alive for the lifetime of the app.
         let _ipc_guard = ipc_server;
 
-        cx.set_global(AppState::new(sock_str, initial_cfg.clone(), force_onboarding));
+        cx.set_global(AppState::new(
+            sock_str,
+            initial_cfg.clone(),
+            force_onboarding,
+        ));
         register_keybindings(&initial_keybinds, cx);
         register_menus(cx);
         let notify_click_rx = init_notifications();
@@ -150,13 +157,7 @@ fn main() {
                             tool_name,
                         } => {
                             let alert = cx.global_mut::<AppState>().agents.apply_hook_event(
-                                pane_id,
-                                agent,
-                                event,
-                                session_id,
-                                cwd,
-                                message,
-                                tool_name,
+                                pane_id, agent, event, session_id, cwd, message, tool_name,
                             );
                             if let Some(alert) = alert {
                                 notify_agent_alert(&alert, cx);

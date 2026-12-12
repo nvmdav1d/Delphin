@@ -13,7 +13,9 @@ use delphin_config::{
     WidgetLocation, custom_theme_names, default_config_dir, load_theme,
 };
 use delphin_term::parse_hex_color;
-use gpui::{Animation, AnimationExt, AnyElement, Context, Hsla, div, ease_out_quint, prelude::*, px};
+use gpui::{
+    Animation, AnimationExt, AnyElement, Context, Hsla, div, ease_out_quint, prelude::*, px,
+};
 
 use crate::actions::{
     ACTION_SPECS, active_keys_for, format_display_shortcut, normalize_keybind_spec,
@@ -173,13 +175,21 @@ pub fn render_settings_panel(
     let (title, subtitle) = match active_tab {
         SettingsTab::Appearance => ("Appearance", "Themes, translucency, and window spacing"),
         SettingsTab::FontCursor => ("Font & Cursor", "Typography, ligatures, and cursor shape"),
-        SettingsTab::ShellInput => ("Shell & Input", "Default login shell, Option key, and scrollback"),
-        SettingsTab::Agents => ("Agents & agy", "Notifications, long commands, and hook integration"),
+        SettingsTab::ShellInput => (
+            "Shell & Input",
+            "Default login shell, Option key, and scrollback",
+        ),
+        SettingsTab::Agents => (
+            "Agents & agy",
+            "Notifications, long commands, and hook integration",
+        ),
         SettingsTab::Widgets => (
             "Widgets & Panels",
             "Create live custom widgets, multi-line sidebar panels, or toggle built-ins",
         ),
-        SettingsTab::QuickTerminal => ("Quick Terminal", "Global drop-down hotkey and panel height"),
+        SettingsTab::QuickTerminal => {
+            ("Quick Terminal", "Global drop-down hotkey and panel height")
+        }
         SettingsTab::Shortcuts => (
             "Shortcuts",
             "Click any shortcut to rebind it (saved to config.toml)",
@@ -290,8 +300,7 @@ pub fn render_settings_panel(
                                     Animation::new(Duration::from_millis(130))
                                         .with_easing(ease_out_quint()),
                                     |el, delta| {
-                                        el.opacity(0.35 + 0.65 * delta)
-                                            .mt(px(4.0 * (1.0 - delta)))
+                                        el.opacity(0.35 + 0.65 * delta).mt(px(4.0 * (1.0 - delta)))
                                     },
                                 ),
                         ),
@@ -359,7 +368,7 @@ fn toggle_switch(
     fg: Hsla,
     accent: Hsla,
     on_toggle: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Workspace>)
-        + 'static,
+    + 'static,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     div()
@@ -396,9 +405,9 @@ fn stepper(
     value_label: String,
     fg: Hsla,
     on_dec: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Workspace>)
-        + 'static,
+    + 'static,
     on_inc: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Workspace>)
-        + 'static,
+    + 'static,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let border = fg.opacity(0.16);
@@ -572,15 +581,11 @@ fn theme_family_grid(
                         .child(variant_label),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .mt_1()
-                        .children(
-                            swatches
-                                .into_iter()
-                                .map(|c| div().w(px(10.0)).h(px(10.0)).rounded_full().bg(c)),
-                        ),
+                    div().flex().gap_1().mt_1().children(
+                        swatches
+                            .into_iter()
+                            .map(|c| div().w(px(10.0)).h(px(10.0)).rounded_full().bg(c)),
+                    ),
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| {
                     ws.set_theme_family(dark_id, light_id, cx);
@@ -707,7 +712,9 @@ fn render_appearance(
                             .text_xs()
                             .text_color(fg)
                             .child("+ New Custom Theme")
-                            .on_click(cx.listener(|ws, _, _, cx| ws.create_and_open_custom_theme(cx))),
+                            .on_click(
+                                cx.listener(|ws, _, _, cx| ws.create_and_open_custom_theme(cx)),
+                            ),
                     ),
             )
             .child(cards)
@@ -1304,7 +1311,11 @@ fn font_family_grid(
                         .child("Aa Bb 0O != =>"),
                 )
                 .on_click(cx.listener(move |ws, _, _, cx| {
-                    ws.update_config_setting(&["font", "family"], family_for_click.clone().into(), cx);
+                    ws.update_config_setting(
+                        &["font", "family"],
+                        family_for_click.clone().into(),
+                        cx,
+                    );
                 })),
         );
     }
@@ -1344,15 +1355,10 @@ fn render_font_cursor(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(fg.opacity(0.55))
-                        .child(format!(
-                            "Preview · {} · {:.0}px · {:.2}×",
-                            cfg.font.family, font_size, line_height
-                        )),
-                )
+                .child(div().text_xs().text_color(fg.opacity(0.55)).child(format!(
+                    "Preview · {} · {:.0}px · {:.2}×",
+                    cfg.font.family, font_size, line_height
+                )))
                 .child(
                     div()
                         .font_family(cfg.font.family.clone())
@@ -1408,11 +1414,19 @@ fn render_font_cursor(
                         fg,
                         move |ws, _, _, cx| {
                             let next = (((line_height - 0.05).max(1.0)) * 100.0).round() / 100.0;
-                            ws.update_config_setting(&["font", "line_height"], (next as f64).into(), cx);
+                            ws.update_config_setting(
+                                &["font", "line_height"],
+                                (next as f64).into(),
+                                cx,
+                            );
                         },
                         move |ws, _, _, cx| {
                             let next = (((line_height + 0.05).min(2.0)) * 100.0).round() / 100.0;
-                            ws.update_config_setting(&["font", "line_height"], (next as f64).into(), cx);
+                            ws.update_config_setting(
+                                &["font", "line_height"],
+                                (next as f64).into(),
+                                cx,
+                            );
                         },
                         cx,
                     ),
@@ -1427,7 +1441,11 @@ fn render_font_cursor(
                         fg,
                         accent,
                         move |ws, _, _, cx| {
-                            ws.update_config_setting(&["font", "ligatures"], (!ligatures).into(), cx);
+                            ws.update_config_setting(
+                                &["font", "ligatures"],
+                                (!ligatures).into(),
+                                cx,
+                            );
                         },
                         cx,
                     ),
@@ -1443,7 +1461,11 @@ fn render_font_cursor(
                     fg,
                     segmented_control(
                         "cursor-style",
-                        &[("Beam", "beam"), ("Block", "block"), ("Underline", "underline")],
+                        &[
+                            ("Beam", "beam"),
+                            ("Block", "block"),
+                            ("Underline", "underline"),
+                        ],
                         cur_str,
                         fg,
                         accent,
@@ -1461,7 +1483,11 @@ fn render_font_cursor(
                         fg,
                         accent,
                         move |ws, _, _, cx| {
-                            ws.update_config_setting(&["cursor", "blink"], (!cursor_blink).into(), cx);
+                            ws.update_config_setting(
+                                &["cursor", "blink"],
+                                (!cursor_blink).into(),
+                                cx,
+                            );
                         },
                         cx,
                     ),
@@ -1542,12 +1568,7 @@ fn render_shell_input(
     )
 }
 
-fn render_agents(
-    cfg: &Config,
-    fg: Hsla,
-    accent: Hsla,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
+fn render_agents(cfg: &Config, fg: Hsla, accent: Hsla, cx: &mut Context<Workspace>) -> AnyElement {
     let notify_unfocused = cfg.agents.notify_only_when_unfocused;
     let long_cmd = cfg.agents.long_command_seconds;
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
@@ -1602,7 +1623,11 @@ fn render_agents(
                     .rounded_sm()
                     .bg(warn_col.opacity(0.14))
                     .text_xs()
-                    .text_color(if st.installed { warn_col } else { fg.opacity(0.45) })
+                    .text_color(if st.installed {
+                        warn_col
+                    } else {
+                        fg.opacity(0.45)
+                    })
                     .child("No hooks")
             };
             div()
@@ -1632,7 +1657,13 @@ fn render_agents(
                                 .child(st.config_path.display().to_string()),
                         ),
                 )
-                .child(div().flex().gap_1p5().child(install_badge).child(hook_badge))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1p5()
+                        .child(install_badge)
+                        .child(hook_badge),
+                )
                 .into_any_element()
         })
         .collect();
@@ -2258,7 +2289,10 @@ fn render_widgets(
             let id_loc = w.id.clone();
             loc_seg = loc_seg.child(
                 div()
-                    .id(gpui::SharedString::from(format!("wloc-{}-{loc_label}", w.id)))
+                    .id(gpui::SharedString::from(format!(
+                        "wloc-{}-{loc_label}",
+                        w.id
+                    )))
                     .px_1p5()
                     .py_0p5()
                     .rounded_sm()
@@ -2289,7 +2323,13 @@ fn render_widgets(
             .items_center()
             .when(w.enabled, |el| el.justify_end().bg(accent))
             .when(!w.enabled, |el| el.justify_start().bg(fg.opacity(0.22)))
-            .child(div().w(px(14.0)).h(px(14.0)).rounded_full().bg(gpui::white()))
+            .child(
+                div()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded_full()
+                    .bg(gpui::white()),
+            )
             .on_click(cx.listener(move |ws, _, _, cx| {
                 ws.toggle_widget(&id_toggle, cx);
             }));
@@ -2307,7 +2347,8 @@ fn render_widgets(
                     .py_0p5()
                     .rounded_sm()
                     .when(can_up, |el| {
-                        el.cursor_pointer().hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                     })
                     .text_xs()
                     .text_color(if can_up { muted } else { fg.opacity(0.2) })
@@ -2325,14 +2366,11 @@ fn render_widgets(
                     .py_0p5()
                     .rounded_sm()
                     .when(can_down, |el| {
-                        el.cursor_pointer().hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(fg.opacity(0.12)).text_color(fg))
                     })
                     .text_xs()
-                    .text_color(if can_down {
-                        muted
-                    } else {
-                        fg.opacity(0.2)
-                    })
+                    .text_color(if can_down { muted } else { fg.opacity(0.2) })
                     .child("↓")
                     .on_click(cx.listener(move |ws, _, _, cx| {
                         if can_down {
@@ -2631,7 +2669,11 @@ fn render_quick_terminal(
                 fg,
                 segmented_control(
                     "qt-hk",
-                    &[("⌥D", "alt-d"), ("⌥Space", "alt-space"), ("⌃`", "ctrl-grave")],
+                    &[
+                        ("⌥D", "alt-d"),
+                        ("⌥Space", "alt-space"),
+                        ("⌃`", "ctrl-grave"),
+                    ],
                     &cfg.quick_terminal.hotkey,
                     fg,
                     accent,
@@ -2649,11 +2691,19 @@ fn render_quick_terminal(
                     fg,
                     move |ws, _, _, cx| {
                         let next = ((qt_height - 0.05).max(0.25) * 100.0).round() / 100.0;
-                        ws.update_config_setting(&["quick_terminal", "height"], (next as f64).into(), cx);
+                        ws.update_config_setting(
+                            &["quick_terminal", "height"],
+                            (next as f64).into(),
+                            cx,
+                        );
                     },
                     move |ws, _, _, cx| {
                         let next = ((qt_height + 0.05).min(0.8) * 100.0).round() / 100.0;
-                        ws.update_config_setting(&["quick_terminal", "height"], (next as f64).into(), cx);
+                        ws.update_config_setting(
+                            &["quick_terminal", "height"],
+                            (next as f64).into(),
+                            cx,
+                        );
                     },
                     cx,
                 ),

@@ -103,7 +103,13 @@ impl TerminalPalette {
             let r = v / 36;
             let g = (v % 36) / 6;
             let b = v % 6;
-            let c = |n: u8| if n == 0 { 0.0 } else { (55.0 + 40.0 * n as f32) / 255.0 };
+            let c = |n: u8| {
+                if n == 0 {
+                    0.0
+                } else {
+                    (55.0 + 40.0 * n as f32) / 255.0
+                }
+            };
             return Rgba {
                 r: c(r),
                 g: c(g),
