@@ -38,15 +38,24 @@ impl Focusable for QuickTerminalView {
 }
 
 impl QuickTerminalView {
-    fn hide_window(&mut self, window: &mut Window) {
+    fn hide_window(&mut self, window: &mut Window, cx: &mut App) {
         self.finish_resize(window);
+        if let Some(view) = self.view.take() {
+            let term = view.read(cx).terminal.clone();
+            let imgs = term.update(cx, |t, _| t.take_all_images());
+            for img in imgs {
+                let _ = window.drop_image(img);
+            }
+        }
         {
             let mut st = self.state.borrow_mut();
             st.visible = false;
             st.window = None;
+            st.terminal = None;
             st.opening = false;
         }
         window.remove_window();
+        delphin_macos::trim_memory();
     }
 
     fn finish_resize(&mut self, window: &mut Window) {
@@ -146,11 +155,11 @@ impl Render for QuickTerminalView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_action(cx.listener(|this, _: &ClosePane, window, _| {
-                this.hide_window(window);
+            .on_action(cx.listener(|this, _: &ClosePane, window, cx| {
+                this.hide_window(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleQuickTerminal, window, _| {
-                this.hide_window(window);
+            .on_action(cx.listener(|this, _: &ToggleQuickTerminal, window, cx| {
+                this.hide_window(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearScrollback, _, cx| {
                 if let Some(ref view) = this.view {
@@ -242,8 +251,8 @@ impl Render for QuickTerminalView {
                             .hover(|s| s.text_color(fg).bg(fg.opacity(0.14)))
                             .child("×")
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, window, _| {
-                                this.hide_window(window);
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.hide_window(window, cx);
                             })),
                     )
                     .on_mouse_down(
@@ -318,14 +327,17 @@ impl QuickTerminalController {
                 && let Some(handle) = st.window.take()
             {
                 st.visible = false;
+                st.terminal = None;
+                drop(st);
                 if handle
-                    .update(cx, |_, window, _| {
-                        window.remove_window();
+                    .update(cx, |qt, window, cx| {
+                        qt.hide_window(window, cx);
                     })
                     .is_ok()
                 {
                     return;
                 }
+                st = self.state.borrow_mut();
             }
             st.opening = true;
         }
@@ -369,38 +381,28 @@ impl QuickTerminalController {
             ..Default::default()
         };
 
-        let existing_term = self
-            .state
-            .borrow()
-            .terminal
-            .clone()
-            .filter(|t| !t.read(cx).exited);
         let state = self.state.clone();
         let display_h = display_bounds.size.height;
         let default_font_size = style.font_size;
         let state_after = self.state.clone();
         let open_task = cx.open_window(options, move |window, cx| {
-            let term = if let Some(existing) = existing_term {
-                existing
-            } else {
-                cx.new(|cx| match Terminal::spawn(spawn_opts.clone(), cx) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!(
-                            "delphin: quick terminal PTY spawn failed ({}): {e}",
-                            spawn_opts.shell
-                        );
-                        let fallback = SpawnOptions {
-                            shell: "/bin/sh".to_string(),
-                            shell_args: vec!["-l".to_string()],
-                            working_directory: None,
-                            ..spawn_opts.clone()
-                        };
-                        Terminal::spawn(fallback, cx)
-                            .expect("failed to spawn fallback /bin/sh quick terminal")
-                    }
-                })
-            };
+            let term = cx.new(|cx| match Terminal::spawn(spawn_opts.clone(), cx) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!(
+                        "delphin: quick terminal PTY spawn failed ({}): {e}",
+                        spawn_opts.shell
+                    );
+                    let fallback = SpawnOptions {
+                        shell: "/bin/sh".to_string(),
+                        shell_args: vec!["-l".to_string()],
+                        working_directory: None,
+                        ..spawn_opts.clone()
+                    };
+                    Terminal::spawn(fallback, cx)
+                        .expect("failed to spawn fallback /bin/sh quick terminal")
+                }
+            });
             state.borrow_mut().terminal = Some(term.clone());
             let base_style = style.clone();
             let term_view = cx.new(|cx| TerminalView::new(term, style, cx));
@@ -411,6 +413,7 @@ impl QuickTerminalController {
                 let mut st = close_state.borrow_mut();
                 st.visible = false;
                 st.window = None;
+                st.terminal = None;
                 st.opening = false;
             });
             cx.new(|_| QuickTerminalView {
