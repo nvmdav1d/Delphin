@@ -31,6 +31,8 @@ const FONT_CHOICES: &[(&str, &str)] = &[
     ("Monaco", "Monaco"),
     ("Cascadia Code", "Cascadia Code"),
     ("MesloLGS NF", "MesloLGS NF"),
+    ("Courier New", "Courier New"),
+    ("Georgia (Serif)", "Georgia"),
 ];
 
 pub fn build_initial_onboarding_state() -> OnboardingState {
@@ -1012,10 +1014,13 @@ fn render_font_step(
     muted: Hsla,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let installed = crate::settings_ui::cached_installed_fonts(cx);
+
     let font_size = cfg.font.size;
     let mut font_grid = div().flex().flex_wrap().gap_2();
     for &(label, fam) in FONT_CHOICES {
         let active = cfg.font.family.eq_ignore_ascii_case(fam);
+        let is_installed = installed.contains(&fam.to_ascii_lowercase());
         font_grid = font_grid.child(
             div()
                 .id(gpui::SharedString::from(format!("onb-font-{fam}")))
@@ -1027,7 +1032,7 @@ fn render_font_step(
                 .border_1()
                 .border_color(if active { accent } else { border })
                 .hover(|s| s.bg(fg.opacity(0.08)))
-                .font_family(fam)
+                .when(is_installed, |el| el.font_family(fam))
                 .text_xs()
                 .text_color(if active { accent } else { fg })
                 .child(label)

@@ -458,6 +458,7 @@ fn segmented_control(
     let border = fg.opacity(0.16);
     let mut row = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .p(px(2.0))
         .rounded_md()
@@ -1188,6 +1189,129 @@ fn render_appearance(
         .into_any_element()
 }
 
+pub(crate) fn cached_installed_fonts(
+    cx: &mut Context<Workspace>,
+) -> &'static std::collections::HashSet<String> {
+    static INSTALLED: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    INSTALLED.get_or_init(|| {
+        cx.text_system()
+            .all_font_names()
+            .into_iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect()
+    })
+}
+
+fn font_family_grid(
+    current: &str,
+    bg: Hsla,
+    fg: Hsla,
+    accent: Hsla,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
+    const FONT_PRESETS: &[(&str, &str)] = &[
+        ("Menlo", "Menlo"),
+        ("SF Mono", "SF Mono"),
+        ("JetBrains Mono", "JetBrains Mono"),
+        ("Fira Code", "Fira Code"),
+        ("IBM Plex Mono", "IBM Plex Mono"),
+        ("Monaco", "Monaco"),
+        ("Cascadia Code", "Cascadia Code"),
+        ("MesloLGS NF", "MesloLGS NF"),
+        ("Courier New", "Courier New"),
+        ("Georgia", "Georgia"),
+    ];
+
+    let installed = cached_installed_fonts(cx);
+    let border = fg.opacity(0.14);
+    let mut grid = div().flex().flex_wrap().gap_2();
+
+    let mut choices: Vec<(String, String)> = FONT_PRESETS
+        .iter()
+        .map(|&(label, val)| (label.to_string(), val.to_string()))
+        .collect();
+    if !choices
+        .iter()
+        .any(|(_, val)| val.eq_ignore_ascii_case(current))
+        && !current.trim().is_empty()
+    {
+        choices.insert(0, (current.to_string(), current.to_string()));
+    }
+
+    for (idx, (label, family)) in choices.into_iter().enumerate() {
+        let active = current.eq_ignore_ascii_case(&family);
+        let is_installed = installed.contains(&family.to_ascii_lowercase());
+        let family_for_click = family.clone();
+
+        grid = grid.child(
+            div()
+                .id(gpui::SharedString::from(format!("font-card-{idx}")))
+                .w(px(158.0))
+                .p_2p5()
+                .rounded_lg()
+                .cursor_pointer()
+                .bg(if active {
+                    accent.opacity(0.16)
+                } else {
+                    bg.opacity(0.65)
+                })
+                .border_2()
+                .border_color(if active { accent } else { border })
+                .hover(|s| {
+                    s.bg(if active {
+                        accent.opacity(0.22)
+                    } else {
+                        fg.opacity(0.08)
+                    })
+                })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .truncate()
+                                .child(label),
+                        )
+                        .when(!is_installed, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(fg.opacity(0.42))
+                                    .child("fallback"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .when(is_installed, |el| el.font_family(family))
+                        .text_xs()
+                        .text_color(if is_installed {
+                            fg.opacity(0.85)
+                        } else {
+                            fg.opacity(0.45)
+                        })
+                        .truncate()
+                        .child("Aa Bb 0O != =>"),
+                )
+                .on_click(cx.listener(move |ws, _, _, cx| {
+                    ws.update_config_setting(&["font", "family"], family_for_click.clone().into(), cx);
+                })),
+        );
+    }
+
+    grid.into_any_element()
+}
+
 fn render_font_cursor(
     cfg: &Config,
     bg: Hsla,
@@ -1212,18 +1336,18 @@ fn render_font_cursor(
         .child(
             // Live font preview card
             div()
-                .p_3()
-                .rounded_lg()
+                .p_3p5()
+                .rounded_xl()
                 .bg(bg)
                 .border_1()
                 .border_color(fg.opacity(0.16))
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap_1p5()
                 .child(
                     div()
                         .text_xs()
-                        .text_color(fg.opacity(0.5))
+                        .text_color(fg.opacity(0.55))
                         .child(format!(
                             "Preview · {} · {:.0}px · {:.2}×",
                             cfg.font.family, font_size, line_height
@@ -1233,36 +1357,28 @@ fn render_font_cursor(
                     div()
                         .font_family(cfg.font.family.clone())
                         .text_size(px(font_size))
+                        .line_height(px(font_size * line_height))
                         .text_color(fg)
                         .child("user@mac ~/proj ❯ cargo build --release => OK"),
                 ),
         )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(fg.opacity(0.75))
+                        .child("Font Family (falls back to Menlo if not installed)"),
+                )
+                .child(font_family_grid(&cfg.font.family, bg, fg, accent, cx)),
+        )
         .child(setting_card(
             fg,
             vec![
-                setting_row(
-                    "Font Family",
-                    "Installed monospace font (falls back to Menlo)",
-                    fg,
-                    segmented_control(
-                        "font-fam",
-                        &[
-                            ("Menlo", "Menlo"),
-                            ("SF Mono", "SF Mono"),
-                            ("JetBrains", "JetBrains Mono"),
-                            ("Fira Code", "Fira Code"),
-                            ("IBM Plex", "IBM Plex Mono"),
-                            ("Monaco", "Monaco"),
-                            ("Cascadia", "Cascadia Code"),
-                            ("Meslo", "MesloLGS NF"),
-                        ],
-                        &cfg.font.family,
-                        fg,
-                        accent,
-                        &["font", "family"],
-                        cx,
-                    ),
-                ),
                 setting_row(
                     "Font Size",
                     "Terminal glyph size in points",
