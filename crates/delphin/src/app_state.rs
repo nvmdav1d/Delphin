@@ -218,7 +218,10 @@ fn clamp_bounds_to_display(mut b: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
         .into_iter()
         .find(|d| {
             let db = d.bounds();
-            let center = point(b.origin.x + b.size.width / 2.0, b.origin.y + b.size.height / 2.0);
+            let center = point(
+                b.origin.x + b.size.width / 2.0,
+                b.origin.y + b.size.height / 2.0,
+            );
             db.contains(&center)
         })
         .or_else(|| cx.primary_display());
@@ -316,10 +319,7 @@ pub fn find_tab_drop_target(
     None
 }
 
-pub fn set_tab_drop_highlight(
-    target: Option<gpui::WindowId>,
-    cx: &mut App,
-) {
+pub fn set_tab_drop_highlight(target: Option<gpui::WindowId>, cx: &mut App) {
     prune_windows(cx);
     let handles = cx.global::<AppState>().windows.clone();
     for h in handles {
@@ -382,7 +382,8 @@ pub fn toggle_quick_terminal_from_app(cx: &mut App) {
         let _ = h.update(cx, |ws, _, cx| ws.toggle_quick_terminal(cx));
     } else {
         let cfg = cx.global::<AppState>().config.clone();
-        let style = crate::workspace::Workspace::terminal_style_from_config(&cfg, is_dark_mode(), 0.0);
+        let style =
+            crate::workspace::Workspace::terminal_style_from_config(&cfg, is_dark_mode(), 0.0);
         let opts = crate::workspace::Workspace::spawn_options_from_config(
             &cfg,
             &cx.global::<AppState>().sock_path,
@@ -390,13 +391,7 @@ pub fn toggle_quick_terminal_from_app(cx: &mut App) {
             None,
         );
         let mut qt = cx.global::<AppState>().quick_terminal.clone();
-        qt.toggle(
-            opts,
-            style,
-            cfg.quick_terminal.height,
-            cfg.window.blur,
-            cx,
-        );
+        qt.toggle(opts, style, cfg.quick_terminal.height, cfg.window.blur, cx);
     }
 }
 

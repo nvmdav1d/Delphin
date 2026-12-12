@@ -79,60 +79,276 @@ pub struct ActionSpec {
 }
 
 pub const ACTION_SPECS: &[ActionSpec] = &[
-    ActionSpec { id: "new_tab", label: "New Tab", default_keys: "cmd-t" },
-    ActionSpec { id: "new_window", label: "New Window", default_keys: "cmd-n" },
-    ActionSpec { id: "detach_tab", label: "Move Tab to New Window", default_keys: "cmd-shift-n" },
-    ActionSpec { id: "merge_all_windows", label: "Merge All Windows", default_keys: "" },
-    ActionSpec { id: "reopen_tab", label: "Reopen Closed Tab", default_keys: "cmd-shift-t" },
-    ActionSpec { id: "close_pane", label: "Close Pane / Tab", default_keys: "cmd-w" },
-    ActionSpec { id: "close_window", label: "Close Window", default_keys: "cmd-shift-w" },
-    ActionSpec { id: "rename_tab", label: "Rename Tab", default_keys: "cmd-shift-r" },
-    ActionSpec { id: "split_vertical", label: "Split Vertically (Right)", default_keys: "cmd-d" },
-    ActionSpec { id: "split_horizontal", label: "Split Horizontally (Down)", default_keys: "cmd-shift-d" },
-    ActionSpec { id: "toggle_zoom_pane", label: "Maximize / Restore Pane", default_keys: "cmd-shift-enter" },
-    ActionSpec { id: "equalize_splits", label: "Equalize Split Sizes", default_keys: "cmd-shift-e" },
-    ActionSpec { id: "focus_left", label: "Focus Pane Left", default_keys: "cmd-left" },
-    ActionSpec { id: "focus_right", label: "Focus Pane Right", default_keys: "cmd-right" },
-    ActionSpec { id: "focus_up", label: "Focus Pane Up", default_keys: "cmd-up" },
-    ActionSpec { id: "focus_down", label: "Focus Pane Down", default_keys: "cmd-down" },
-    ActionSpec { id: "resize_pane_left", label: "Resize Pane Left", default_keys: "ctrl-cmd-left" },
-    ActionSpec { id: "resize_pane_right", label: "Resize Pane Right", default_keys: "ctrl-cmd-right" },
-    ActionSpec { id: "resize_pane_up", label: "Resize Pane Up", default_keys: "ctrl-cmd-up" },
-    ActionSpec { id: "resize_pane_down", label: "Resize Pane Down", default_keys: "ctrl-cmd-down" },
-    ActionSpec { id: "next_tab", label: "Next Tab", default_keys: "cmd-}" },
-    ActionSpec { id: "prev_tab", label: "Previous Tab", default_keys: "cmd-{" },
-    ActionSpec { id: "copy", label: "Copy Selection", default_keys: "cmd-c" },
-    ActionSpec { id: "paste", label: "Paste", default_keys: "cmd-v" },
-    ActionSpec { id: "select_all", label: "Select All", default_keys: "cmd-a" },
-    ActionSpec { id: "toggle_broadcast", label: "Broadcast Input to All Panes", default_keys: "cmd-alt-i" },
-    ActionSpec { id: "find", label: "Find in Terminal", default_keys: "cmd-f" },
-    ActionSpec { id: "copy_last_output", label: "Copy Last Command Output", default_keys: "cmd-alt-c" },
-    ActionSpec { id: "send_output_to_agy", label: "Send Last Output to agy", default_keys: "cmd-alt-a" },
-    ActionSpec { id: "open_snippets", label: "Command Snippets", default_keys: "cmd-shift-k" },
-    ActionSpec { id: "toggle_replay", label: "Instant Replay", default_keys: "cmd-alt-r" },
-    ActionSpec { id: "paste_history", label: "Paste History", default_keys: "cmd-shift-h" },
-    ActionSpec { id: "set_mark", label: "Drop Mark", default_keys: "cmd-shift-m" },
-    ActionSpec { id: "prev_mark", label: "Jump to Previous Prompt / Mark", default_keys: "cmd-shift-up" },
-    ActionSpec { id: "next_mark", label: "Jump to Next Prompt / Mark", default_keys: "cmd-shift-down" },
-    ActionSpec { id: "clear_scrollback", label: "Clear Scrollback", default_keys: "cmd-k" },
-    ActionSpec { id: "zoom_in", label: "Zoom In", default_keys: "cmd-=" },
-    ActionSpec { id: "zoom_out", label: "Zoom Out", default_keys: "cmd--" },
-    ActionSpec { id: "zoom_reset", label: "Reset Font Zoom", default_keys: "cmd-0" },
-    ActionSpec { id: "command_palette", label: "Command Palette", default_keys: "cmd-shift-p" },
-    ActionSpec { id: "agent_launcher", label: "Agent Launcher", default_keys: "cmd-shift-a" },
-    ActionSpec { id: "resume_agy", label: "Resume agy Session", default_keys: "cmd-shift-g" },
-    ActionSpec { id: "jump_waiting_agent", label: "Jump to Next Waiting Agent", default_keys: "cmd-shift-j" },
-    ActionSpec { id: "toggle_sidebar", label: "Toggle Agent & Widget Sidebar", default_keys: "cmd-shift-s" },
-    ActionSpec { id: "toggle_quick_terminal", label: "Toggle Quick Terminal", default_keys: "" },
-    ActionSpec { id: "embed_image", label: "Embed GIF / Image Inline", default_keys: "" },
-    ActionSpec { id: "save_session", label: "Save Workspace Session", default_keys: "" },
-    ActionSpec { id: "restore_session", label: "Restore Last Workspace Session", default_keys: "" },
-    ActionSpec { id: "install_hooks", label: "Install Agent Hooks", default_keys: "" },
-    ActionSpec { id: "remove_hooks", label: "Remove Agent Hooks", default_keys: "" },
-    ActionSpec { id: "minimize_window", label: "Minimize Window", default_keys: "cmd-m" },
-    ActionSpec { id: "toggle_fullscreen", label: "Toggle Fullscreen", default_keys: "ctrl-cmd-f" },
-    ActionSpec { id: "open_settings", label: "Settings", default_keys: "cmd-," },
-    ActionSpec { id: "quit", label: "Quit Delphin", default_keys: "cmd-q" },
+    ActionSpec {
+        id: "new_tab",
+        label: "New Tab",
+        default_keys: "cmd-t",
+    },
+    ActionSpec {
+        id: "new_window",
+        label: "New Window",
+        default_keys: "cmd-n",
+    },
+    ActionSpec {
+        id: "detach_tab",
+        label: "Move Tab to New Window",
+        default_keys: "cmd-shift-n",
+    },
+    ActionSpec {
+        id: "merge_all_windows",
+        label: "Merge All Windows",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "reopen_tab",
+        label: "Reopen Closed Tab",
+        default_keys: "cmd-shift-t",
+    },
+    ActionSpec {
+        id: "close_pane",
+        label: "Close Pane / Tab",
+        default_keys: "cmd-w",
+    },
+    ActionSpec {
+        id: "close_window",
+        label: "Close Window",
+        default_keys: "cmd-shift-w",
+    },
+    ActionSpec {
+        id: "rename_tab",
+        label: "Rename Tab",
+        default_keys: "cmd-shift-r",
+    },
+    ActionSpec {
+        id: "split_vertical",
+        label: "Split Vertically (Right)",
+        default_keys: "cmd-d",
+    },
+    ActionSpec {
+        id: "split_horizontal",
+        label: "Split Horizontally (Down)",
+        default_keys: "cmd-shift-d",
+    },
+    ActionSpec {
+        id: "toggle_zoom_pane",
+        label: "Maximize / Restore Pane",
+        default_keys: "cmd-shift-enter",
+    },
+    ActionSpec {
+        id: "equalize_splits",
+        label: "Equalize Split Sizes",
+        default_keys: "cmd-shift-e",
+    },
+    ActionSpec {
+        id: "focus_left",
+        label: "Focus Pane Left",
+        default_keys: "cmd-left",
+    },
+    ActionSpec {
+        id: "focus_right",
+        label: "Focus Pane Right",
+        default_keys: "cmd-right",
+    },
+    ActionSpec {
+        id: "focus_up",
+        label: "Focus Pane Up",
+        default_keys: "cmd-up",
+    },
+    ActionSpec {
+        id: "focus_down",
+        label: "Focus Pane Down",
+        default_keys: "cmd-down",
+    },
+    ActionSpec {
+        id: "resize_pane_left",
+        label: "Resize Pane Left",
+        default_keys: "ctrl-cmd-left",
+    },
+    ActionSpec {
+        id: "resize_pane_right",
+        label: "Resize Pane Right",
+        default_keys: "ctrl-cmd-right",
+    },
+    ActionSpec {
+        id: "resize_pane_up",
+        label: "Resize Pane Up",
+        default_keys: "ctrl-cmd-up",
+    },
+    ActionSpec {
+        id: "resize_pane_down",
+        label: "Resize Pane Down",
+        default_keys: "ctrl-cmd-down",
+    },
+    ActionSpec {
+        id: "next_tab",
+        label: "Next Tab",
+        default_keys: "cmd-}",
+    },
+    ActionSpec {
+        id: "prev_tab",
+        label: "Previous Tab",
+        default_keys: "cmd-{",
+    },
+    ActionSpec {
+        id: "copy",
+        label: "Copy Selection",
+        default_keys: "cmd-c",
+    },
+    ActionSpec {
+        id: "paste",
+        label: "Paste",
+        default_keys: "cmd-v",
+    },
+    ActionSpec {
+        id: "select_all",
+        label: "Select All",
+        default_keys: "cmd-a",
+    },
+    ActionSpec {
+        id: "toggle_broadcast",
+        label: "Broadcast Input to All Panes",
+        default_keys: "cmd-alt-i",
+    },
+    ActionSpec {
+        id: "find",
+        label: "Find in Terminal",
+        default_keys: "cmd-f",
+    },
+    ActionSpec {
+        id: "copy_last_output",
+        label: "Copy Last Command Output",
+        default_keys: "cmd-alt-c",
+    },
+    ActionSpec {
+        id: "send_output_to_agy",
+        label: "Send Last Output to agy",
+        default_keys: "cmd-alt-a",
+    },
+    ActionSpec {
+        id: "open_snippets",
+        label: "Command Snippets",
+        default_keys: "cmd-shift-k",
+    },
+    ActionSpec {
+        id: "toggle_replay",
+        label: "Instant Replay",
+        default_keys: "cmd-alt-r",
+    },
+    ActionSpec {
+        id: "paste_history",
+        label: "Paste History",
+        default_keys: "cmd-shift-h",
+    },
+    ActionSpec {
+        id: "set_mark",
+        label: "Drop Mark",
+        default_keys: "cmd-shift-m",
+    },
+    ActionSpec {
+        id: "prev_mark",
+        label: "Jump to Previous Prompt / Mark",
+        default_keys: "cmd-shift-up",
+    },
+    ActionSpec {
+        id: "next_mark",
+        label: "Jump to Next Prompt / Mark",
+        default_keys: "cmd-shift-down",
+    },
+    ActionSpec {
+        id: "clear_scrollback",
+        label: "Clear Scrollback",
+        default_keys: "cmd-k",
+    },
+    ActionSpec {
+        id: "zoom_in",
+        label: "Zoom In",
+        default_keys: "cmd-=",
+    },
+    ActionSpec {
+        id: "zoom_out",
+        label: "Zoom Out",
+        default_keys: "cmd--",
+    },
+    ActionSpec {
+        id: "zoom_reset",
+        label: "Reset Font Zoom",
+        default_keys: "cmd-0",
+    },
+    ActionSpec {
+        id: "command_palette",
+        label: "Command Palette",
+        default_keys: "cmd-shift-p",
+    },
+    ActionSpec {
+        id: "agent_launcher",
+        label: "Agent Launcher",
+        default_keys: "cmd-shift-a",
+    },
+    ActionSpec {
+        id: "resume_agy",
+        label: "Resume agy Session",
+        default_keys: "cmd-shift-g",
+    },
+    ActionSpec {
+        id: "jump_waiting_agent",
+        label: "Jump to Next Waiting Agent",
+        default_keys: "cmd-shift-j",
+    },
+    ActionSpec {
+        id: "toggle_sidebar",
+        label: "Toggle Agent & Widget Sidebar",
+        default_keys: "cmd-shift-s",
+    },
+    ActionSpec {
+        id: "toggle_quick_terminal",
+        label: "Toggle Quick Terminal",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "embed_image",
+        label: "Embed GIF / Image Inline",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "save_session",
+        label: "Save Workspace Session",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "restore_session",
+        label: "Restore Last Workspace Session",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "install_hooks",
+        label: "Install Agent Hooks",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "remove_hooks",
+        label: "Remove Agent Hooks",
+        default_keys: "",
+    },
+    ActionSpec {
+        id: "minimize_window",
+        label: "Minimize Window",
+        default_keys: "cmd-m",
+    },
+    ActionSpec {
+        id: "toggle_fullscreen",
+        label: "Toggle Fullscreen",
+        default_keys: "ctrl-cmd-f",
+    },
+    ActionSpec {
+        id: "open_settings",
+        label: "Settings",
+        default_keys: "cmd-,",
+    },
+    ActionSpec {
+        id: "quit",
+        label: "Quit Delphin",
+        default_keys: "cmd-q",
+    },
 ];
 
 pub fn canonical_action_id(raw: &str) -> &str {
@@ -193,7 +409,10 @@ pub fn normalize_keybind_spec(raw: &str) -> String {
 
     let (mod_str, parts_vec): (&str, Vec<&str>) = if let Some(prefix) = trimmed.strip_suffix("--") {
         key = Some("-".to_string());
-        (prefix, prefix.split('-').filter(|p| !p.is_empty()).collect())
+        (
+            prefix,
+            prefix.split('-').filter(|p| !p.is_empty()).collect(),
+        )
     } else {
         (trimmed, trimmed.split('-').collect())
     };
@@ -230,12 +449,14 @@ pub fn normalize_keybind_spec(raw: &str) -> String {
                 _ => {}
             }
         }
-        key = Some(if part.len() == 1 && part.as_bytes()[0].is_ascii_uppercase() {
-            shift = true;
-            part.to_ascii_lowercase()
-        } else {
-            lower
-        });
+        key = Some(
+            if part.len() == 1 && part.as_bytes()[0].is_ascii_uppercase() {
+                shift = true;
+                part.to_ascii_lowercase()
+            } else {
+                lower
+            },
+        );
     }
 
     let Some(mut k) = key else {
@@ -426,7 +647,9 @@ fn build_binding(keys: &str, action: &str) -> Option<KeyBinding> {
     Some(match action.trim().to_ascii_lowercase().as_str() {
         "new_tab" => KeyBinding::new(leaked, NewTab, KEY_CTX),
         "new_window" => KeyBinding::new(leaked, NewWindow, KEY_CTX),
-        "detach_tab" | "detach_tab_to_new_window" => KeyBinding::new(leaked, DetachTabToNewWindow, KEY_CTX),
+        "detach_tab" | "detach_tab_to_new_window" => {
+            KeyBinding::new(leaked, DetachTabToNewWindow, KEY_CTX)
+        }
         "merge_all_windows" => KeyBinding::new(leaked, MergeAllWindows, KEY_CTX),
         "minimize_window" => KeyBinding::new(leaked, MinimizeWindow, KEY_CTX),
         "toggle_fullscreen" => KeyBinding::new(leaked, ToggleFullscreen, KEY_CTX),
@@ -452,13 +675,19 @@ fn build_binding(keys: &str, action: &str) -> Option<KeyBinding> {
         "select_all" => KeyBinding::new(leaked, SelectAll, KEY_CTX),
         "toggle_sidebar" => KeyBinding::new(leaked, ToggleSidebar, KEY_CTX),
         "command_palette" | "toggle_palette" => KeyBinding::new(leaked, TogglePalette, KEY_CTX),
-        "agent_launcher" | "toggle_agent_launcher" => KeyBinding::new(leaked, ToggleAgentLauncher, KEY_CTX),
+        "agent_launcher" | "toggle_agent_launcher" => {
+            KeyBinding::new(leaked, ToggleAgentLauncher, KEY_CTX)
+        }
         "resume_agy" | "resume_agy_session" => KeyBinding::new(leaked, ResumeAgySession, KEY_CTX),
-        "jump_waiting_agent" | "jump_next_waiting_agent" => KeyBinding::new(leaked, JumpNextWaitingAgent, KEY_CTX),
+        "jump_waiting_agent" | "jump_next_waiting_agent" => {
+            KeyBinding::new(leaked, JumpNextWaitingAgent, KEY_CTX)
+        }
         "open_settings" | "settings" => KeyBinding::new(leaked, OpenSettings, KEY_CTX),
         "install_hooks" => KeyBinding::new(leaked, InstallHooks, KEY_CTX),
         "remove_hooks" => KeyBinding::new(leaked, RemoveHooks, KEY_CTX),
-        "toggle_quick_terminal" | "quick_terminal" => KeyBinding::new(leaked, ToggleQuickTerminal, KEY_CTX),
+        "toggle_quick_terminal" | "quick_terminal" => {
+            KeyBinding::new(leaked, ToggleQuickTerminal, KEY_CTX)
+        }
         "find" | "search" => KeyBinding::new(leaked, Find, KEY_CTX),
         "copy_last_output" => KeyBinding::new(leaked, CopyLastOutput, KEY_CTX),
         "send_output_to_agy" => KeyBinding::new(leaked, SendOutputToAgy, KEY_CTX),

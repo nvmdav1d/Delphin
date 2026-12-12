@@ -154,7 +154,9 @@ impl Render for QuickTerminalView {
             }))
             .on_action(cx.listener(|this, _: &ClearScrollback, _, cx| {
                 if let Some(ref view) = this.view {
-                    view.update(cx, |v, cx| v.terminal.update(cx, |t, cx| t.clear_scrollback(cx)));
+                    view.update(cx, |v, cx| {
+                        v.terminal.update(cx, |t, cx| t.clear_scrollback(cx))
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
@@ -217,7 +219,13 @@ impl Render for QuickTerminalView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().w(px(36.0)).h(px(2.5)).rounded_full().bg(fg.opacity(0.32)))
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .h(px(2.5))
+                            .rounded_full()
+                            .bg(fg.opacity(0.32)),
+                    )
                     .child(
                         div()
                             .id("quick-term-close-btn")

@@ -109,7 +109,10 @@ impl Workspace {
                     self.overlay = None;
                     self.focus_active_pane(window, cx);
                     self.show_toast(
-                        format!("Setup complete · {} harness hook(s) configured", paths.len()),
+                        format!(
+                            "Setup complete · {} harness hook(s) configured",
+                            paths.len()
+                        ),
                         cx,
                     );
                 }
@@ -335,9 +338,7 @@ pub fn render_onboarding_screen(
         OnboardingStep::Theme => {
             render_theme_step(cfg, effective_dark, fg, accent, surface, border, muted, cx)
         }
-        OnboardingStep::Font => {
-            render_font_step(cfg, bg, fg, accent, surface, border, muted, cx)
-        }
+        OnboardingStep::Font => render_font_step(cfg, bg, fg, accent, surface, border, muted, cx),
         OnboardingStep::Harnesses => {
             render_harnesses_step(state, fg, accent, surface, border, muted, cx)
         }
@@ -393,10 +394,7 @@ pub fn render_onboarding_screen(
                             gpui::SharedString::from(format!("onb-enter-{current_idx}")),
                             Animation::new(Duration::from_millis(140))
                                 .with_easing(ease_out_quint()),
-                            |el, delta| {
-                                el.opacity(0.3 + 0.7 * delta)
-                                    .mt(px(6.0 * (1.0 - delta)))
-                            },
+                            |el, delta| el.opacity(0.3 + 0.7 * delta).mt(px(6.0 * (1.0 - delta))),
                         ),
                 ),
         )
@@ -522,12 +520,11 @@ pub fn render_onboarding_screen(
                 .text_color(muted)
                 .child("Delphin Setup"),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(subtle)
-                .child(format!("Step {} of {}", current_idx + 1, OnboardingStep::ALL.len())),
-        );
+        .child(div().text_xs().text_color(subtle).child(format!(
+            "Step {} of {}",
+            current_idx + 1,
+            OnboardingStep::ALL.len()
+        )));
 
     // Main centered setup container inside full-window canvas
     div()
@@ -846,7 +843,11 @@ fn render_theme_step(
                 .py_1p5()
                 .rounded_md()
                 .cursor_pointer()
-                .bg(if active { accent.opacity(0.20) } else { surface })
+                .bg(if active {
+                    accent.opacity(0.20)
+                } else {
+                    surface
+                })
                 .border_1()
                 .border_color(if active { accent } else { border })
                 .hover(|s| s.bg(fg.opacity(0.08)))
@@ -905,7 +906,11 @@ fn render_theme_step(
                 .items_center()
                 .gap_2()
                 .child(div().text_color(pv_green).child("✓"))
-                .child(div().text_color(pv_fg.opacity(0.85)).child("12 passed · 0 failed"))
+                .child(
+                    div()
+                        .text_color(pv_fg.opacity(0.85))
+                        .child("12 passed · 0 failed"),
+                )
                 .child(
                     div()
                         .px_1p5()
@@ -1028,7 +1033,11 @@ fn render_font_step(
                 .py_1p5()
                 .rounded_md()
                 .cursor_pointer()
-                .bg(if active { accent.opacity(0.20) } else { surface })
+                .bg(if active {
+                    accent.opacity(0.20)
+                } else {
+                    surface
+                })
                 .border_1()
                 .border_color(if active { accent } else { border })
                 .hover(|s| s.bg(fg.opacity(0.08)))
@@ -1056,7 +1065,11 @@ fn render_font_step(
                 .py_1()
                 .rounded_md()
                 .cursor_pointer()
-                .bg(if active { accent.opacity(0.20) } else { surface })
+                .bg(if active {
+                    accent.opacity(0.20)
+                } else {
+                    surface
+                })
                 .border_1()
                 .border_color(if active { accent } else { border })
                 .text_xs()
@@ -1088,17 +1101,12 @@ fn render_font_step(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!(
-                            "{} · {:.0}px · ligatures {}",
-                            cfg.font.family,
-                            font_size,
-                            if ligatures { "on" } else { "off" }
-                        )),
-                )
+                .child(div().text_xs().text_color(muted).child(format!(
+                    "{} · {:.0}px · ligatures {}",
+                    cfg.font.family,
+                    font_size,
+                    if ligatures { "on" } else { "off" }
+                )))
                 .child(
                     div()
                         .flex()
@@ -1149,7 +1157,13 @@ fn render_font_step(
                                     ws.update_config_setting(&["font", "size"], next.into(), cx);
                                 })),
                         )
-                        .child(div().text_xs().w(px(34.0)).text_center().child(format!("{:.0}px", font_size)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .w(px(34.0))
+                                .text_center()
+                                .child(format!("{:.0}px", font_size)),
+                        )
                         .child(
                             div()
                                 .id("onb-fs-inc")
@@ -1176,14 +1190,26 @@ fn render_font_step(
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .bg(if ligatures { accent.opacity(0.20) } else { surface })
+                        .bg(if ligatures {
+                            accent.opacity(0.20)
+                        } else {
+                            surface
+                        })
                         .border_1()
                         .border_color(if ligatures { accent } else { border })
                         .text_xs()
                         .text_color(if ligatures { accent } else { fg })
-                        .child(if ligatures { "Ligatures: On" } else { "Ligatures: Off" })
+                        .child(if ligatures {
+                            "Ligatures: On"
+                        } else {
+                            "Ligatures: Off"
+                        })
                         .on_click(cx.listener(move |ws, _, _, cx| {
-                            ws.update_config_setting(&["font", "ligatures"], (!ligatures).into(), cx);
+                            ws.update_config_setting(
+                                &["font", "ligatures"],
+                                (!ligatures).into(),
+                                cx,
+                            );
                         })),
                 )
                 .child(cursor_row),
@@ -1201,7 +1227,11 @@ fn render_harnesses_step(
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let is_light = fg.l < 0.5;
-    let check_fg = if accent.l > 0.55 { gpui::black() } else { gpui::white() };
+    let check_fg = if accent.l > 0.55 {
+        gpui::black()
+    } else {
+        gpui::white()
+    };
     let ok_color = if is_light {
         delphin_term::hex(0x40a02b)
     } else {
@@ -1222,14 +1252,25 @@ fn render_harnesses_step(
 
         rows = rows.child(
             div()
-                .id(gpui::SharedString::from(format!("onb-har-{}", kind.display_name())))
+                .id(gpui::SharedString::from(format!(
+                    "onb-har-{}",
+                    kind.display_name()
+                )))
                 .px_3p5()
                 .py_2p5()
                 .rounded_lg()
                 .cursor_pointer()
-                .bg(if checked { accent.opacity(0.12) } else { surface })
+                .bg(if checked {
+                    accent.opacity(0.12)
+                } else {
+                    surface
+                })
                 .border_1()
-                .border_color(if checked { accent.opacity(0.65) } else { border })
+                .border_color(if checked {
+                    accent.opacity(0.65)
+                } else {
+                    border
+                })
                 .hover(|s| s.bg(fg.opacity(0.07)))
                 .flex()
                 .items_center()
@@ -1247,7 +1288,11 @@ fn render_harnesses_step(
                                 .rounded_sm()
                                 .border_1()
                                 .border_color(if checked { accent } else { border })
-                                .bg(if checked { accent } else { gpui::transparent_black() })
+                                .bg(if checked {
+                                    accent
+                                } else {
+                                    gpui::transparent_black()
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1287,12 +1332,7 @@ fn render_harnesses_step(
                                 .child(div().text_xs().text_color(muted).child(subtitle)),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(fname.clone()),
-                )
+                .child(div().text_xs().text_color(muted).child(fname.clone()))
                 .on_click(cx.listener(move |ws, _, _, cx| {
                     if let Some(OverlayMode::Onboarding(st)) = &mut ws.overlay {
                         if let Some(pos) = st.selected_harnesses.iter().position(|&k| k == kind) {
@@ -1334,10 +1374,9 @@ fn render_harnesses_step(
                 .items_center()
                 .justify_between()
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Existing agent configs are backed up as *.delphin-bak before editing."),
+                    div().text_xs().text_color(muted).child(
+                        "Existing agent configs are backed up as *.delphin-bak before editing.",
+                    ),
                 )
                 .child(
                     div()

@@ -16,9 +16,9 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, Corners, Element, ElementId, Entity,
     ExternalPaths, FocusHandle, Focusable, Font, FontFallbacks, FontFeatures, FontStyle,
     FontWeight, GlobalElementId, Hsla, InspectorElementId, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage,
-    ScrollDelta, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign,
-    TextRun, UnderlineStyle, Window, div, fill, point, prelude::*, px, size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, RenderImage, ScrollDelta,
+    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
+    UnderlineStyle, Window, div, fill, point, prelude::*, px, size,
 };
 
 use crate::graphics::is_supported_image_path;
@@ -366,7 +366,12 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mouse_disabled || !self.layout_state.bounds.get().contains(&event.position) {
             return;
         }
@@ -413,14 +418,16 @@ impl TerminalView {
                 2 => {
                     self.dragging = true;
                     self.pending_selection = None;
-                    self.terminal
-                        .update(cx, |t, cx| t.start_selection(col, row, SelectionType::Semantic, cx));
+                    self.terminal.update(cx, |t, cx| {
+                        t.start_selection(col, row, SelectionType::Semantic, cx)
+                    });
                 }
                 3 => {
                     self.dragging = true;
                     self.pending_selection = None;
-                    self.terminal
-                        .update(cx, |t, cx| t.start_selection(col, row, SelectionType::Lines, cx));
+                    self.terminal.update(cx, |t, cx| {
+                        t.start_selection(col, row, SelectionType::Lines, cx)
+                    });
                 }
                 _ => {
                     // Start selection as soon as mouse moves >= 4px (snappy, zero hold delay).
@@ -436,7 +443,12 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mouse_disabled {
             self.hovered_link = None;
             self.last_hover_query = None;
@@ -522,7 +534,12 @@ impl TerminalView {
         self.pending_selection = None;
     }
 
-    fn on_external_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mouse_disabled || paths.paths().is_empty() {
             return;
         }
@@ -532,16 +549,14 @@ impl TerminalView {
             && is_supported_image_path(&paths.paths()[0])
         {
             let path = paths.paths()[0].clone();
-            let embedded = self.terminal.update(cx, |t, cx| t.embed_image_file(&path, cx));
+            let embedded = self
+                .terminal
+                .update(cx, |t, cx| t.embed_image_file(&path, cx));
             if embedded.is_ok() {
                 return;
             }
         }
-        let escaped: Vec<String> = paths
-            .paths()
-            .iter()
-            .map(|p| shell_escape_path(p))
-            .collect();
+        let escaped: Vec<String> = paths.paths().iter().map(|p| shell_escape_path(p)).collect();
         let joined = escaped.join(" ") + " ";
         self.terminal.update(cx, |t, cx| t.paste(&joined, cx));
     }
@@ -561,7 +576,12 @@ impl TerminalView {
         self.finish_drag(cx);
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll_wheel(
+        &mut self,
+        event: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.mouse_disabled || !self.layout_state.bounds.get().contains(&event.position) {
             return;
         }
@@ -790,7 +810,9 @@ impl Element for TerminalElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         if !self.terminal.read(cx).retired_images_is_empty() {
-            let retired = self.terminal.update(cx, |term, _| term.take_retired_images());
+            let retired = self
+                .terminal
+                .update(cx, |term, _| term.take_retired_images());
             for img in retired {
                 let _ = window.drop_image(img);
             }
@@ -806,13 +828,22 @@ impl Element for TerminalElement {
             ligatures: self.style.ligatures,
         };
 
-        let (resolved_family, base_font, bold_font, italic_font, bold_italic_font, cell_width, cell_height) = {
+        let (
+            resolved_family,
+            base_font,
+            bold_font,
+            italic_font,
+            bold_italic_font,
+            cell_width,
+            cell_height,
+        ) = {
             let mut fonts_ref = self.layout_state.fonts.borrow_mut();
             let rebuild = fonts_ref
                 .as_ref()
                 .is_none_or(|cached| cached.key != font_key);
             if rebuild {
-                let resolved_family = resolve_monospace_family(&self.style.font_family, text_system);
+                let resolved_family =
+                    resolve_monospace_family(&self.style.font_family, text_system);
                 static FALLBACKS: OnceLock<FontFallbacks> = OnceLock::new();
                 let fallbacks = FALLBACKS
                     .get_or_init(|| {
@@ -849,7 +880,9 @@ impl Element for TerminalElement {
                     .map(|adv| adv.width)
                     .unwrap_or_else(|_| px(self.style.font_size * 0.6))
                     .max(px(6.0));
-                let cell_height = px((self.style.font_size * self.style.line_height).ceil().max(8.0));
+                let cell_height = px((self.style.font_size * self.style.line_height)
+                    .ceil()
+                    .max(8.0));
 
                 *fonts_ref = Some(CachedFonts {
                     key: font_key,
@@ -893,7 +926,11 @@ impl Element for TerminalElement {
             let cw_u16 = f32::from(cell_width).round() as u16;
             let ch_u16 = f32::from(cell_height).round() as u16;
 
-            if self.terminal.read(cx).needs_resize(cols, rows_count, cw_u16, ch_u16) {
+            if self
+                .terminal
+                .read(cx)
+                .needs_resize(cols, rows_count, cw_u16, ch_u16)
+            {
                 self.terminal.update(cx, |term, _| {
                     term.resize(cols, rows_count, cw_u16, ch_u16);
                 });
@@ -903,7 +940,12 @@ impl Element for TerminalElement {
         let term_ref = self.terminal.read(cx);
         let term_arc = term_ref.term().clone();
         let palette = &self.style.palette;
-        let style_key = hash_style_key(font_size_bits, &resolved_family, self.style.ligatures, palette);
+        let style_key = hash_style_key(
+            font_size_bits,
+            &resolved_family,
+            self.style.ligatures,
+            palette,
+        );
         let mut bg_rects: Vec<BgRect> = Vec::with_capacity(16);
         let mut shaped_rows = Vec::new();
 
@@ -950,7 +992,8 @@ impl Element for TerminalElement {
             let prev_sel = self.layout_state.last_selection.get();
             if !full_damage && prev_sel != selection {
                 for sel in [prev_sel, selection].into_iter().flatten() {
-                    let s_row = (sel.start.line.0 + display_offset).clamp(0, screen_lines as i32) as usize;
+                    let s_row =
+                        (sel.start.line.0 + display_offset).clamp(0, screen_lines as i32) as usize;
                     let e_row = (sel.end.line.0 + display_offset)
                         .clamp(-1, screen_lines.saturating_sub(1) as i32);
                     if e_row >= 0 {
@@ -1384,9 +1427,7 @@ impl Element for TerminalElement {
 
             for row in &prepaint.rows {
                 let pos = point(origin.x, origin.y + ch * row.row as f32);
-                let _ = row
-                    .line
-                    .paint(pos, ch, TextAlign::Left, None, window, cx);
+                let _ = row.line.paint(pos, ch, TextAlign::Left, None, window, cx);
             }
 
             if let Some((row, col_start, col_end, color)) = prepaint.hovered_link
@@ -1442,7 +1483,8 @@ fn resolve_monospace_family(
 ) -> SharedString {
     // Cache only the last `(requested, resolved)` pair instead of retaining all system font names.
     static LAST_RESOLVED: OnceLock<std::sync::Mutex<(String, SharedString)>> = OnceLock::new();
-    let cache = LAST_RESOLVED.get_or_init(|| std::sync::Mutex::new((String::new(), "Menlo".into())));
+    let cache =
+        LAST_RESOLVED.get_or_init(|| std::sync::Mutex::new((String::new(), "Menlo".into())));
     if let Ok(guard) = cache.lock()
         && guard.0 == requested.as_ref()
     {
@@ -1540,9 +1582,14 @@ fn hash_style_key(
     font_size_bits.hash(&mut h);
     family.hash(&mut h);
     ligatures.hash(&mut h);
-    for c in [palette.foreground, palette.background, palette.cursor, palette.selection]
-        .into_iter()
-        .chain(palette.ansi)
+    for c in [
+        palette.foreground,
+        palette.background,
+        palette.cursor,
+        palette.selection,
+    ]
+    .into_iter()
+    .chain(palette.ansi)
     {
         c.h.to_bits().hash(&mut h);
         c.s.to_bits().hash(&mut h);
@@ -1583,7 +1630,10 @@ mod tests {
 
     #[test]
     fn shell_escape_path_is_safe_in_posix_and_fish() {
-        assert_eq!(shell_escape_path(Path::new("/tmp/plain.txt")), "'/tmp/plain.txt'");
+        assert_eq!(
+            shell_escape_path(Path::new("/tmp/plain.txt")),
+            "'/tmp/plain.txt'"
+        );
         assert_eq!(shell_escape_path(Path::new("a'b")), r"'a'\''b'");
         assert_eq!(shell_escape_path(Path::new(r"a\b")), r"'a'\\'b'");
         assert_eq!(

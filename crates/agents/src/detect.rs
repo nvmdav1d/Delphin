@@ -56,9 +56,8 @@ fn foreground_name_from(
     descendants: &[libc::pid_t],
     pgid: libc::pid_t,
 ) -> Option<String> {
-    let leader_name = process_name(pgid).or_else(|| {
-        process_path(pgid).and_then(|p| p.rsplit('/').next().map(str::to_string))
-    });
+    let leader_name = process_name(pgid)
+        .or_else(|| process_path(pgid).and_then(|p| p.rsplit('/').next().map(str::to_string)));
     if let Some(ref name) = leader_name
         && !is_shell_proc(name)
     {
@@ -238,7 +237,8 @@ pub fn classify_process(name: &str, path: &str, argv: &[String]) -> Option<Agent
     let n = name.to_ascii_lowercase();
     let p = path.to_ascii_lowercase();
     let base = p.rsplit('/').next().unwrap_or("");
-    let check_argv = !argv.is_empty() && (is_wrapper_runtime(&n, &p) || (n.is_empty() && p.is_empty()));
+    let check_argv =
+        !argv.is_empty() && (is_wrapper_runtime(&n, &p) || (n.is_empty() && p.is_empty()));
 
     const NEEDLES: [(&str, AgentKind); 6] = [
         ("claude", AgentKind::Claude),
@@ -253,10 +253,12 @@ pub fn classify_process(name: &str, path: &str, argv: &[String]) -> Option<Agent
         if matches_needle(&n, base, &p, needle) {
             return Some(kind);
         }
-        if check_argv && argv.iter().take(8).any(|raw_arg| {
-            let arg = raw_arg.to_ascii_lowercase();
-            matches_argv_needle(&arg, needle)
-        }) {
+        if check_argv
+            && argv.iter().take(8).any(|raw_arg| {
+                let arg = raw_arg.to_ascii_lowercase();
+                matches_argv_needle(&arg, needle)
+            })
+        {
             return Some(kind);
         }
     }

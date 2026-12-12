@@ -47,12 +47,22 @@ pub struct InlineImagePlacement {
 impl InlineImagePlacement {
     /// Select which animation frame should be displayed at `now`.
     pub fn current_frame_index(&self, now: Instant) -> usize {
-        frame_index_at(&self.frame_delays_ms, self.total_duration_ms, self.started_at, now)
+        frame_index_at(
+            &self.frame_delays_ms,
+            self.total_duration_ms,
+            self.started_at,
+            now,
+        )
     }
 
     /// Time until the next animation frame transition, or `None` for static images.
     pub fn next_frame_wait(&self, now: Instant) -> Option<Duration> {
-        next_frame_wait_at(&self.frame_delays_ms, self.total_duration_ms, self.started_at, now)
+        next_frame_wait_at(
+            &self.frame_delays_ms,
+            self.total_duration_ms,
+            self.started_at,
+            now,
+        )
     }
 }
 
@@ -79,7 +89,8 @@ pub fn frame_index_at(
     if frame_delays_ms.len() <= 1 || total_duration_ms == 0 {
         return 0;
     }
-    let elapsed_ms = (now.saturating_duration_since(started_at).as_millis() as u64) % total_duration_ms;
+    let elapsed_ms =
+        (now.saturating_duration_since(started_at).as_millis() as u64) % total_duration_ms;
     let mut acc = 0u64;
     for (idx, &delay) in frame_delays_ms.iter().enumerate() {
         acc += delay;
@@ -99,7 +110,8 @@ pub fn next_frame_wait_at(
     if frame_delays_ms.len() <= 1 || total_duration_ms == 0 {
         return None;
     }
-    let elapsed_ms = (now.saturating_duration_since(started_at).as_millis() as u64) % total_duration_ms;
+    let elapsed_ms =
+        (now.saturating_duration_since(started_at).as_millis() as u64) % total_duration_ms;
     let mut acc = 0u64;
     for &delay in frame_delays_ms {
         acc += delay;
@@ -154,9 +166,7 @@ pub fn decode_encoded_image(
         .ok_or_else(|| anyhow!("unrecognized image format ({} bytes)", bytes.len()))?;
     if format == ImageFormat::Svg {
         let renderer = svg_renderer.ok_or_else(|| anyhow!("SVG renderer unavailable"))?;
-        return renderer
-            .render_single_frame(bytes, 1.0)
-            .map_err(Into::into);
+        return renderer.render_single_frame(bytes, 1.0).map_err(Into::into);
     }
     // Use GPUI's Image::to_image_data via a fallback dummy SvgRenderer? No — for non-SVG,
     // decode directly using `gpui::Image`? Wait: `Image::to_image_data` requires `SvgRenderer` by value!
@@ -448,7 +458,10 @@ impl KittyAssembler {
         svg_renderer: Option<SvgRenderer>,
     ) -> Result<Option<KittyAction>> {
         let action = params.get("a").map(String::as_str).unwrap_or("t");
-        let quiet = params.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0);
+        let quiet = params
+            .get("q")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
         let id = params.get("i").and_then(|v| v.parse::<u32>().ok());
 
         let query_response = (quiet == 0).then(|| {
@@ -508,7 +521,10 @@ impl KittyAssembler {
 
         // Transmit ("t") or Transmit+Display ("T")
         let decoded = decode_kitty_payload(&params, &payload)?;
-        let fmt = params.get("f").and_then(|v| v.parse::<u32>().ok()).unwrap_or(32);
+        let fmt = params
+            .get("f")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(32);
         let image = match fmt {
             100 => decode_encoded_image(&decoded, svg_renderer)?,
             24 | 32 => {
@@ -659,7 +675,9 @@ fn decode_kitty_payload(params: &HashMap<String, String>, payload_b64: &[u8]) ->
             .read_to_end(&mut out)
             .context("zlib-decompressing kitty graphics payload")?;
         if out.len() > MAX_DECODED_IMAGE_BYTES {
-            return Err(anyhow!("decompressed kitty graphics payload exceeds maximum size"));
+            return Err(anyhow!(
+                "decompressed kitty graphics payload exceeds maximum size"
+            ));
         }
         Ok(out)
     } else {
@@ -688,7 +706,9 @@ mod tests {
         let mut gif_bytes = Vec::new();
         {
             let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif_bytes);
-            encoder.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
             let f1 = image::Frame::from_parts(
                 image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])),
                 0,
@@ -715,7 +735,12 @@ mod tests {
         let t0 = Instant::now();
         assert_eq!(frame_index_at(&delays, total, t0, t0), 0);
         assert_eq!(
-            frame_index_at(&delays, total, t0, t0 + Duration::from_millis(delays[0] + 5)),
+            frame_index_at(
+                &delays,
+                total,
+                t0,
+                t0 + Duration::from_millis(delays[0] + 5)
+            ),
             1
         );
     }
@@ -748,7 +773,11 @@ mod tests {
         p1.insert("v".into(), "1".into());
         p1.insert("o".into(), "z".into());
         p1.insert("m".into(), "1".into());
-        assert!(asm.feed(p1, b64.as_bytes()[..mid].to_vec(), None).unwrap().is_none());
+        assert!(
+            asm.feed(p1, b64.as_bytes()[..mid].to_vec(), None)
+                .unwrap()
+                .is_none()
+        );
 
         let mut p2 = HashMap::new();
         p2.insert("m".into(), "0".into());

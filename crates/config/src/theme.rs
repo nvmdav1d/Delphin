@@ -139,7 +139,9 @@ pub fn load_theme(name_or_path: &str, config_dir: &Path) -> Result<Theme, String
     let candidate = if name_or_path.contains('/') || name_or_path.ends_with(".toml") {
         expand_tilde(name_or_path)
     } else {
-        config_dir.join("themes").join(format!("{name_or_path}.toml"))
+        config_dir
+            .join("themes")
+            .join(format!("{name_or_path}.toml"))
     };
 
     let raw = std::fs::read_to_string(&candidate)
@@ -212,7 +214,10 @@ pub fn create_starter_custom_theme(config_dir: &Path, name: &str) -> Result<Path
 }
 
 pub fn available_theme_names(config_dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = BUNDLED_THEMES.iter().map(|(k, _)| (*k).to_string()).collect();
+    let mut names: Vec<String> = BUNDLED_THEMES
+        .iter()
+        .map(|(k, _)| (*k).to_string())
+        .collect();
     for custom in custom_theme_names(config_dir) {
         if !names.iter().any(|n| n == &custom) {
             names.push(custom);

@@ -199,14 +199,21 @@ impl WidgetManager {
         // Refresh built-in hardware/clock/git every ~2s (hardware + git off the UI thread).
         if self.last_hw_sample.elapsed() >= Duration::from_secs(2) {
             self.last_hw_sample = Instant::now();
-            let need_cpu = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Cpu);
-            let need_mem =
-                detailed_mem || widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Memory);
-            let need_git = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Git);
-            let need_clock = widgets.iter().any(|w| w.enabled && w.kind == WidgetKind::Clock);
+            let need_cpu = widgets
+                .iter()
+                .any(|w| w.enabled && w.kind == WidgetKind::Cpu);
+            let need_mem = detailed_mem
+                || widgets
+                    .iter()
+                    .any(|w| w.enabled && w.kind == WidgetKind::Memory);
+            let need_git = widgets
+                .iter()
+                .any(|w| w.enabled && w.kind == WidgetKind::Git);
+            let need_clock = widgets
+                .iter()
+                .any(|w| w.enabled && w.kind == WidgetKind::Clock);
 
-            if (need_cpu || need_mem || need_git)
-                && !self.hw_in_flight.swap(true, Ordering::AcqRel)
+            if (need_cpu || need_mem || need_git) && !self.hw_in_flight.swap(true, Ordering::AcqRel)
             {
                 let prev_cpu = self.prev_cpu;
                 let cores = self.cpu.cores;
@@ -233,8 +240,10 @@ impl WidgetManager {
                                     let dt = du + ds + di + dn;
                                     if dt > 0 {
                                         let f = 100.0 / dt as f64;
-                                        cpu.user_percent = ((du + dn) as f64 * f).clamp(0.0, 100.0) as f32;
-                                        cpu.system_percent = (ds as f64 * f).clamp(0.0, 100.0) as f32;
+                                        cpu.user_percent =
+                                            ((du + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                                        cpu.system_percent =
+                                            (ds as f64 * f).clamp(0.0, 100.0) as f32;
                                         cpu.idle_percent = (di as f64 * f).clamp(0.0, 100.0) as f32;
                                         cpu.total_percent =
                                             ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
@@ -324,7 +333,11 @@ impl WidgetManager {
                 .name("delphin-widget".into())
                 .stack_size(128 * 1024)
                 .spawn(move || {
-                    let val = match execute_widget_command(&cmd, cwd.as_deref(), Duration::from_secs(5)) {
+                    let val = match execute_widget_command(
+                        &cmd,
+                        cwd.as_deref(),
+                        Duration::from_secs(5),
+                    ) {
                         Ok(val) => val,
                         Err(msg) => WidgetValue {
                             text: if msg == "No output" { "--" } else { "err" }.to_string(),
@@ -358,7 +371,10 @@ impl WidgetManager {
         let mut val = match w.kind {
             WidgetKind::Cpu => Some(WidgetValue {
                 text: format!("{:.0}%", self.cpu.total_percent),
-                detail: Some(format!("{} cores · load {:.2}", self.cpu.cores, self.cpu.load_avg[0])),
+                detail: Some(format!(
+                    "{} cores · load {:.2}",
+                    self.cpu.cores, self.cpu.load_avg[0]
+                )),
                 percent: Some((self.cpu.total_percent / 100.0).clamp(0.0, 1.0)),
                 color: Some(usage_color(self.cpu.total_percent / 100.0)),
                 lines: Vec::new(),
@@ -423,8 +439,7 @@ impl WidgetManager {
                     self.cpu.user_percent = ((du + dn) as f64 * f).clamp(0.0, 100.0) as f32;
                     self.cpu.system_percent = (ds as f64 * f).clamp(0.0, 100.0) as f32;
                     self.cpu.idle_percent = (di as f64 * f).clamp(0.0, 100.0) as f32;
-                    self.cpu.total_percent =
-                        ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
+                    self.cpu.total_percent = ((du + ds + dn) as f64 * f).clamp(0.0, 100.0) as f32;
                     if self.cpu_history.len() >= 20 {
                         self.cpu_history.pop_front();
                     }
@@ -674,9 +689,11 @@ pub fn detect_git_info(dir: &Path) -> Option<(String, String)> {
     while let Some(p) = cur {
         let dot_git = p.join(".git");
         let head_path = if dot_git.is_file() {
-            std::fs::read_to_string(&dot_git)
-                .ok()
-                .and_then(|s| s.trim().strip_prefix("gitdir:").map(|g| p.join(g.trim()).join("HEAD")))
+            std::fs::read_to_string(&dot_git).ok().and_then(|s| {
+                s.trim()
+                    .strip_prefix("gitdir:")
+                    .map(|g| p.join(g.trim()).join("HEAD"))
+            })
         } else {
             Some(dot_git.join("HEAD"))
         };
@@ -751,11 +768,23 @@ fn read_macos_cpu_ticks() -> Option<(u64, u64, u64, u64)> {
 
     let mut info = [0u32; 4]; // user, system, idle, nice
     let mut count = HOST_CPU_LOAD_INFO_COUNT;
-    let kr = unsafe { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, info.as_mut_ptr(), &mut count) };
+    let kr = unsafe {
+        host_statistics(
+            mach_host_self(),
+            HOST_CPU_LOAD_INFO,
+            info.as_mut_ptr(),
+            &mut count,
+        )
+    };
     if kr != 0 {
         return None;
     }
-    Some((info[0] as u64, info[1] as u64, info[2] as u64, info[3] as u64))
+    Some((
+        info[0] as u64,
+        info[1] as u64,
+        info[2] as u64,
+        info[3] as u64,
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -890,7 +919,11 @@ fn read_process_memory_mb() -> (f32, f32, usize) {
 
     unsafe extern "C" {
         fn proc_listallpids(buffer: *mut libc::c_void, buffersize: libc::c_int) -> libc::c_int;
-        fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32) -> libc::c_int;
+        fn proc_pidpath(
+            pid: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
         fn proc_pidinfo(
             pid: libc::c_int,
             flavor: libc::c_int,
@@ -903,7 +936,15 @@ fn read_process_memory_mb() -> (f32, f32, usize) {
     let rss_mb = |pid: libc::c_int| -> f32 {
         let mut info = ProcTaskInfo::default();
         let sz = std::mem::size_of::<ProcTaskInfo>() as libc::c_int;
-        let ret = unsafe { proc_pidinfo(pid, PROC_PIDTASKINFO, 0, (&mut info as *mut ProcTaskInfo).cast(), sz) };
+        let ret = unsafe {
+            proc_pidinfo(
+                pid,
+                PROC_PIDTASKINFO,
+                0,
+                (&mut info as *mut ProcTaskInfo).cast(),
+                sz,
+            )
+        };
         if ret == sz {
             info.pti_resident_size as f32 / (1024.0 * 1024.0)
         } else {
@@ -933,7 +974,8 @@ fn read_process_memory_mb() -> (f32, f32, usize) {
         if pid <= 0 {
             continue;
         }
-        let plen = unsafe { proc_pidpath(pid, path_buf.as_mut_ptr().cast(), path_buf.len() as u32) };
+        let plen =
+            unsafe { proc_pidpath(pid, path_buf.as_mut_ptr().cast(), path_buf.len() as u32) };
         if plen <= 0 {
             continue;
         }
