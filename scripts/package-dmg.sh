@@ -14,7 +14,7 @@ fi
 WORK_DIR="$(mktemp -d)"
 STAGING="$WORK_DIR/staging"
 RW_DMG="$WORK_DIR/rw.dmg"
-MOUNT_DIR=""
+MOUNT_DIR="$WORK_DIR/mount"
 
 cleanup() {
     if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
@@ -25,6 +25,7 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$STAGING/.background"
+mkdir "$MOUNT_DIR"
 cp -R "$APP_PATH" "$STAGING/Delphin.app"
 ln -s /Applications "$STAGING/Applications"
 if [ -f "$BG_IMAGE" ]; then
@@ -42,8 +43,7 @@ hdiutil create \
     -format UDRW \
     "$RW_DMG" >/dev/null
 
-ATTACH_OUT="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
-MOUNT_DIR="$(printf '%s\n' "$ATTACH_OUT" | awk -F'\t' '/\/Volumes\// {print $NF; exit}')"
+hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT_DIR" "$RW_DMG" >/dev/null
 
 if [ -n "$MOUNT_DIR" ] && [ -d "$MOUNT_DIR" ]; then
     if command -v SetFile >/dev/null 2>&1 && [ -f "$MOUNT_DIR/.VolumeIcon.icns" ]; then
