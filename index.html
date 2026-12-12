@@ -36,6 +36,7 @@
       <div class="nav-links">
         <a href="#benchmarks">Benchmarks</a>
         <a href="#features">Features</a>
+        <a href="#customize">Customize</a>
         <a href="#agents">Coding Agents</a>
         <a href="#shortcuts">Shortcuts</a>
       </div>
@@ -51,7 +52,7 @@
         </a>
         <a
           class="btn btn-primary btn-sm"
-          href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.zip"
+          href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg"
         >
           Download
         </a>
@@ -119,9 +120,32 @@
           <span>Free &amp; Open Source</span>
         </div>
 
+        <!-- Live Theme, Layout & Startup Script Switcher -->
+        <div class="stage-controls anim-enter" style="--d: 280ms" aria-label="Customize live terminal preview">
+          <div class="ctrl-group" role="group" aria-label="Theme">
+            <span class="ctrl-label">Theme</span>
+            <button class="theme-chip active" type="button" data-set-theme="catppuccin-mocha"><span class="sw" style="background:#89b4fa"></span>Mocha</button>
+            <button class="theme-chip" type="button" data-set-theme="catppuccin-latte"><span class="sw" style="background:#1e66f5"></span>Latte</button>
+            <button class="theme-chip" type="button" data-set-theme="tokyo-night"><span class="sw" style="background:#7aa2f7"></span>Tokyo</button>
+            <button class="theme-chip" type="button" data-set-theme="rose-pine"><span class="sw" style="background:#ebbcba"></span>Rosé Pine</button>
+            <button class="theme-chip" type="button" data-set-theme="gruvbox-dark"><span class="sw" style="background:#fabd2f"></span>Gruvbox</button>
+            <button class="theme-chip" type="button" data-set-theme="nord"><span class="sw" style="background:#88c0d0"></span>Nord</button>
+          </div>
+          <div class="ctrl-group" role="group" aria-label="Layout preset">
+            <span class="ctrl-label">Layout</span>
+            <button class="layout-chip active" type="button" data-set-layout="balanced">Balanced</button>
+            <button class="layout-chip" type="button" data-set-layout="minimal">Minimal</button>
+            <button class="layout-chip" type="button" data-set-layout="agent_center">Agent Center</button>
+            <button class="layout-chip" type="button" data-set-layout="zen">Zen</button>
+          </div>
+          <button class="startup-chip" id="dp-run-fastfetch" type="button" title="Simulate startup script">
+            ⚡ Run <code>fastfetch</code>
+          </button>
+        </div>
+
         <!-- 1:1 Interactive Delphin Window (Catppuccin Mocha default) -->
         <div class="stage-wrap anim-enter" style="--d: 310ms">
-          <div class="delphin-app" id="delphin-app" data-theme="catppuccin-mocha">
+          <div class="delphin-app" id="delphin-app" data-theme="catppuccin-mocha" data-layout="balanced">
             <div class="dp-tabbar">
               <div class="traffic-lights" aria-hidden="true">
                 <span class="tl tl-red"></span>
@@ -210,7 +234,7 @@
             </div>
           </div>
           <p class="stage-hint">
-            Interactive preview: type commands (<code>help</code>, <code>footprint</code>, <code>agy</code>, <code>theme</code>), open tabs (<code>+</code>), split panes (<code>◫</code>), or press <code>⌘⇧P</code>.
+            Interactive preview: switch themes &amp; layouts above, run <code>fastfetch</code>, type <code>help</code>, <code>projects</code>, <code>history</code>, <code>layouts</code>, or press <code>⌘⇧P</code>.
           </p>
         </div>
       </div>
@@ -274,7 +298,6 @@
     <section id="benchmarks" class="section">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">01 / Speed &amp; Memory</span>
           <h2>Starts fast.<br /><em>Stays light on your Mac.</em></h2>
           <p>
             Tested on Apple M3 (macOS 27.2.1) with Activity Monitor's <code>footprint</code> metric.
@@ -415,7 +438,6 @@ footprint "$PID" | head -n 16</code></pre>
     <section id="features" class="section section-tinted">
       <div class="container">
         <div class="section-head">
-          <span class="eyebrow">02 / Features</span>
           <h2>Everything you need for<br /><em>coding with AI assistants.</em></h2>
           <p>
             No complicated dotfiles required to get started. Delphin brings your terminals, AI
@@ -511,11 +533,106 @@ footprint "$PID" | head -n 16</code></pre>
       </div>
     </section>
 
+    <!-- CUSTOMIZATION & WORKFLOW -->
+    <section id="customize" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Make Delphin yours.<br /><em>Layouts, chrome &amp; startup scripts.</em></h2>
+          <p>
+            Every pixel of chrome, every split layout, and every new-tab startup command can be
+            tuned live in Settings (<code>⌘,</code>) or human-editable TOML without losing your comments.
+          </p>
+        </div>
+
+        <div class="customize-tabs" role="tablist" aria-label="Customization capabilities">
+          <button class="cust-tab active" role="tab" aria-selected="true" data-cust-panel="presets">Layout Presets &amp; Chrome</button>
+          <button class="cust-tab" role="tab" aria-selected="false" data-cust-panel="startup">Startup Scripts (fastfetch)</button>
+          <button class="cust-tab" role="tab" aria-selected="false" data-cust-panel="workflows">Layouts, Repos &amp; History</button>
+        </div>
+
+        <div class="cust-stage">
+          <div class="cust-panel active" data-cust-content="presets">
+            <div class="cust-copy">
+              <h3>Four presets, infinite fine-tuning</h3>
+              <p>
+                Jump between <strong>Balanced</strong>, <strong>Minimal</strong>,
+                <strong>Agent Command Center</strong>, and <strong>Zen Focus</strong> (<code>⌘⇧Z</code>) in one click.
+                Customize tab bar style, auto-hide single tab, tab index numbers, pane gaps, corner radius,
+                compact chrome density, and statusbar widget order.
+              </p>
+              <ul class="feature-bullets">
+                <li><strong>Tab Bar Builder:</strong> Pills, Underline, or Minimal tabs with configurable close buttons &amp; agent pills</li>
+                <li><strong>Statusbar Builder:</strong> Top or bottom placement, CWD/pane toggles, and reorderable widgets</li>
+                <li><strong>Pane Geometry:</strong> Adjustable split pane gaps, rounded corners, and inactive pane dimming</li>
+              </ul>
+            </div>
+            <div class="code-snippet">
+              <div class="code-top"><span>~/.config/delphin/config.toml</span><button class="copy-btn" type="button" data-copy="[window]&#10;layout_preset = &quot;minimal&quot;&#10;tab_bar_style = &quot;pills&quot;&#10;hide_tab_bar_when_single = true&#10;pane_gap = 6.0&#10;pane_corner_radius = 8.0&#10;compact_chrome = true">Copy</button></div>
+              <pre><code>[window]
+layout_preset = "minimal"
+tab_bar_style = "pills"
+hide_tab_bar_when_single = true
+pane_gap = 6.0
+pane_corner_radius = 8.0
+compact_chrome = true</code></pre>
+            </div>
+          </div>
+
+          <div class="cust-panel" data-cust-content="startup">
+            <div class="cust-copy">
+              <h3>Run <code>fastfetch</code> or custom scripts automatically</h3>
+              <p>
+                Configure commands or executable script paths to run automatically when Delphin
+                opens, on each new window, or on every new tab—while keeping your interactive shell
+                open and ready right underneath.
+              </p>
+              <ul class="feature-bullets">
+                <li><strong>Scoped Triggers:</strong> Separate scripts for <code>on_app_open</code>, <code>on_new_window</code>, and <code>on_new_tab</code></li>
+                <li><strong>One-Click Presets:</strong> Pick <code>fastfetch</code>, <code>neofetch</code>, or <code>git status -sb</code> directly in Settings</li>
+                <li><strong>Script File Support:</strong> Point to <code>~/.config/delphin/init.sh</code> and Delphin invokes it safely</li>
+              </ul>
+            </div>
+            <div class="code-snippet">
+              <div class="code-top"><span>~/.config/delphin/config.toml</span><button class="copy-btn" type="button" data-copy="[startup]&#10;enabled = true&#10;on_app_open = &quot;fastfetch&quot;&#10;on_new_window = &quot;clear &amp;&amp; fastfetch&quot;&#10;on_new_tab = &quot;git status -sb&quot;&#10;run_on_split = false">Copy</button></div>
+              <pre><code>[startup]
+enabled = true
+on_app_open = "fastfetch"
+on_new_window = "clear &amp;&amp; fastfetch"
+on_new_tab = "git status -sb"
+run_on_split = false</code></pre>
+            </div>
+          </div>
+
+          <div class="cust-panel" data-cust-content="workflows">
+            <div class="cust-copy">
+              <h3>Built-in power tools you use every hour</h3>
+              <p>
+                Skip fragile tmux scripts and slow shell plugins. Delphin ships native, off-thread
+                overlays for saved multi-pane layouts, instant git repo switching, and cross-shell
+                fuzzy history search.
+              </p>
+              <ul class="feature-bullets">
+                <li><strong>Saved Workspace Layouts (<code>⌘⇧L</code>):</strong> Save your tabs, split ratios, and folders and relaunch in one click</li>
+                <li><strong>Project / Repo Switcher (<code>⌘⇧O</code>):</strong> Zero-subprocess git discovery with branch pills, open-tab detection, split &amp; <code>cd</code></li>
+                <li><strong>Fuzzy Shell History (<code>⌃⌘R</code>):</strong> Searches zsh, fish, and bash history off-thread with frequency &amp; recency ranking</li>
+              </ul>
+            </div>
+            <div class="code-snippet">
+              <div class="code-top"><span>Everyday Keyboard Flow</span><button class="copy-btn" type="button" data-copy="⌘⇧O  Jump to any git repo (↩ open, ⇧↩ split, ⌥↩ cd)&#10;⌃⌘R  Fuzzy search zsh / fish / bash history&#10;⌘⇧L  Save or launch multi-pane workspace layouts&#10;⌘⇧Z  Toggle distraction-free Zen Focus Mode">Copy</button></div>
+              <pre><code>⌘⇧O  Jump to any git repo (↩ open, ⇧↩ split, ⌥↩ cd)
+⌃⌘R  Fuzzy search zsh / fish / bash history
+⌘⇧L  Save or launch multi-pane workspace layouts
+⌘⇧Z  Toggle distraction-free Zen Focus Mode</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- CODING AGENTS -->
-    <section id="agents" class="section">
+    <section id="agents" class="section section-tinted">
       <div class="container agents-grid">
         <div class="agents-copy">
-          <span class="eyebrow">03 / AI Assistants</span>
           <h2>Works with the AI tools<br /><em>you already use.</em></h2>
           <p>
             Pick which coding assistants you use during Delphin's first-launch setup. Delphin
@@ -564,23 +681,22 @@ footprint "$PID" | head -n 16</code></pre>
     </section>
 
     <!-- SHORTCUTS & DOWNLOAD -->
-    <section id="shortcuts" class="section section-tinted">
+    <section id="shortcuts" class="section">
       <div class="container bottom-grid">
         <div>
-          <span class="eyebrow">04 / Shortcuts</span>
           <h2>Built for <em>muscle memory.</em></h2>
           <p class="muted-lead">Every action is customizable in Settings with live conflict detection.</p>
           <div class="shortcut-list">
             <div class="sc-item"><span>Command Palette</span><kbd>⌘⇧P</kbd></div>
+            <div class="sc-item"><span>Project / Git Repo Switcher</span><kbd>⌘⇧O</kbd></div>
+            <div class="sc-item"><span>Fuzzy Shell History</span><kbd>⌃⌘R</kbd></div>
+            <div class="sc-item"><span>Workspace Layouts</span><kbd>⌘⇧L</kbd></div>
+            <div class="sc-item"><span>Zen Focus Mode</span><kbd>⌘⇧Z</kbd></div>
             <div class="sc-item"><span>Agent Launcher</span><kbd>⌘⇧A</kbd></div>
             <div class="sc-item"><span>Jump to Waiting Agent</span><kbd>⌘⇧J</kbd></div>
             <div class="sc-item"><span>Resume Coding Session</span><kbd>⌘⇧G</kbd></div>
-            <div class="sc-item"><span>Toggle Agent Sidebar</span><kbd>⌘⇧S</kbd></div>
             <div class="sc-item"><span>Slide-Down Quick Terminal</span><kbd>⌥D</kbd></div>
-            <div class="sc-item"><span>Switch Tabs 1–9</span><kbd>⌘1…9</kbd></div>
-            <div class="sc-item"><span>Cycle Tabs</span><kbd>⌃Tab</kbd></div>
             <div class="sc-item"><span>Split Right / Down</span><kbd>⌘D / ⌘⇧D</kbd></div>
-            <div class="sc-item"><span>Instant Replay</span><kbd>⌘⌥R</kbd></div>
           </div>
         </div>
 
@@ -593,7 +709,7 @@ footprint "$PID" | head -n 16</code></pre>
           />
           <h3>Get Delphin for macOS</h3>
           <p>
-            Apple Silicon (<code>arm64</code>) · Unzip, drag <code>Delphin.app</code> to
+            Apple Silicon (<code>arm64</code> · macOS 13+) · Open the DMG, drag <code>Delphin.app</code> to
             Applications, and follow the 4-step welcome setup.
           </p>
 
@@ -602,7 +718,7 @@ footprint "$PID" | head -n 16</code></pre>
               class="btn btn-primary btn-lg btn-block"
               href="https://github.com/nvmdav1d/Delphin/releases/latest/download/Delphin-macos-arm64.dmg"
             >
-              Download Delphin-macos-arm64.zip
+              Download Delphin-macos-arm64.dmg
             </a>
             <a
               class="btn btn-secondary btn-block"
@@ -616,17 +732,32 @@ footprint "$PID" | head -n 16</code></pre>
 
           <div class="code-snippet">
             <div class="code-top">
+              <span>Install via Homebrew</span>
+              <button
+                class="copy-btn"
+                type="button"
+                data-copy="brew tap nvmdav1d/delphin https://github.com/nvmdav1d/Delphin&#10;brew install --cask nvmdav1d/delphin/delphin"
+              >
+                Copy
+              </button>
+            </div>
+            <pre><code>brew tap nvmdav1d/delphin https://github.com/nvmdav1d/Delphin
+brew install --cask nvmdav1d/delphin/delphin</code></pre>
+          </div>
+
+          <div class="code-snippet">
+            <div class="code-top">
               <span>Or build from source</span>
               <button
                 class="copy-btn"
                 type="button"
-                data-copy="git clone https://github.com/nvmdav1d/Delphin&#10;cd Delphin && cargo build --release&#10;sh ./scripts/bundle-macos.sh"
+                data-copy="git clone https://github.com/nvmdav1d/Delphin&#10;cd Delphin &amp;&amp; cargo build --release&#10;sh ./scripts/bundle-macos.sh"
               >
                 Copy
               </button>
             </div>
             <pre><code>git clone https://github.com/nvmdav1d/Delphin
-cd Delphin && cargo build --release
+cd Delphin &amp;&amp; cargo build --release
 sh ./scripts/bundle-macos.sh</code></pre>
           </div>
         </div>

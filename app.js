@@ -3,6 +3,7 @@
 // =========================================================================
 const THEMES = [
   { id: "catppuccin-mocha", name: "Catppuccin Mocha" },
+  { id: "catppuccin-latte", name: "Catppuccin Latte" },
   { id: "tokyo-night", name: "Tokyo Night" },
   { id: "gruvbox-dark", name: "Gruvbox Dark" },
   { id: "rose-pine", name: "Rosé Pine" },
@@ -11,6 +12,7 @@ const THEMES = [
 
 const state = {
   themeIdx: 0,
+  layoutPreset: "balanced",
   sidebarOpen: true,
   sidebarView: "overview",
   splitMode: null,
@@ -330,11 +332,55 @@ function renderDelphin() {
   renderSplit();
 }
 
-function cycleTheme() {
-  state.themeIdx = (state.themeIdx + 1) % THEMES.length;
+function setThemeById(id) {
+  const idx = THEMES.findIndex((t) => t.id === id);
+  if (idx >= 0) state.themeIdx = idx;
   const theme = THEMES[state.themeIdx];
   const app = document.getElementById("delphin-app");
   if (app) app.dataset.theme = theme.id;
+  document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.setTheme === theme.id);
+  });
+}
+
+function setLayoutPreset(preset) {
+  state.layoutPreset = preset;
+  const app = document.getElementById("delphin-app");
+  if (app) app.dataset.layout = preset;
+  if (preset === "minimal" || preset === "zen") {
+    state.sidebarOpen = false;
+    state.splitMode = null;
+  } else if (preset === "agent_center") {
+    state.sidebarOpen = true;
+    state.splitMode = "v";
+  } else {
+    state.sidebarOpen = true;
+    state.splitMode = null;
+  }
+  document.querySelectorAll("[data-set-layout]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.setLayout === preset);
+  });
+  renderDelphin();
+}
+
+function runFastfetchDemo() {
+  const tab = getActiveTab();
+  if (!tab) return;
+  tab.lines.push(
+    `<span class="dp-c-blue">${escapeHtml(tab.cwd)}</span> <span class="dp-c-green">❯</span> fastfetch <span class="dp-c-muted"># startup.on_new_tab</span>`,
+    `<span class="dp-c-blue">   ▄▄▄▄▄   </span>  <span class="dp-c-blue dp-semi">david@macbook-pro</span>`,
+    `<span class="dp-c-blue">  ███████  </span>  <span class="dp-c-muted">OS:</span> macOS 15+ (Apple Silicon arm64)`,
+    `<span class="dp-c-teal"> █████████ </span>  <span class="dp-c-muted">Terminal:</span> <span class="dp-c-green">Delphin (Rust + Metal GPUI)</span>`,
+    `<span class="dp-c-teal">  ▀▀▀▀▀▀▀  </span>  <span class="dp-c-muted">Memory:</span> ~116 MB RSS · 27 MB Rust heap`,
+    `<span class="dp-c-green">   ●●●●●   </span>  <span class="dp-c-muted">Idle CPU:</span> <span class="dp-c-green">~0.0%</span> · <span class="dp-c-muted">Layout:</span> ${escapeHtml(state.layoutPreset)}`
+  );
+  renderTerminal();
+}
+
+function cycleTheme() {
+  state.themeIdx = (state.themeIdx + 1) % THEMES.length;
+  const theme = THEMES[state.themeIdx];
+  setThemeById(theme.id);
   const tab = getActiveTab();
   if (tab) {
     tab.lines.push(`<span class="dp-c-muted">Theme switched to</span> <span class="dp-c-blue">${theme.name}</span>`);
@@ -374,14 +420,43 @@ function runCommand(raw) {
   } else if (lower === "help") {
     tab.lines.push(
       `<span class="dp-c-blue">Available demo commands:</span>`,
+      `  <span class="dp-c-teal">fastfetch</span>: run startup script preview`,
+      `  <span class="dp-c-teal">projects</span>: preview Project / Git Repo Switcher (⌘⇧O)`,
+      `  <span class="dp-c-teal">history</span>: preview Fuzzy Shell History (⌃⌘R)`,
+      `  <span class="dp-c-teal">layouts</span>: preview Saved Workspace Layouts (⌘⇧L)`,
+      `  <span class="dp-c-teal">zen</span>: toggle Zen Focus Mode (⌘⇧Z)`,
       `  <span class="dp-c-teal">footprint</span>: show Apple M3 memory footprint breakdown`,
-      `  <span class="dp-c-teal">ls</span>: list workspace crates`,
-      `  <span class="dp-c-teal">agy</span>: simulate resuming an Antigravity session`,
-      `  <span class="dp-c-teal">claude</span>: jump to waiting Claude Code tab`,
-      `  <span class="dp-c-teal">theme</span>: cycle bundled themes (Catppuccin, Tokyo Night, Nord...)`,
+      `  <span class="dp-c-teal">theme</span>: cycle bundled themes (Mocha, Latte, Tokyo Night, Nord...)`,
       `  <span class="dp-c-teal">split</span>: toggle vertical split pane`,
       `  <span class="dp-c-teal">clear</span>: clear terminal output`
     );
+  } else if (lower === "fastfetch") {
+    tab.lines.pop();
+    runFastfetchDemo();
+    return;
+  } else if (lower === "projects") {
+    tab.lines.push(
+      `<span class="dp-c-blue">Project Switcher (⌘⇧O)</span> · zero-subprocess git discovery:`,
+      `  <span class="dp-c-blue">◆</span> <strong>Delphin</strong>  <span class="dp-c-muted">~/Desktop/proj</span>  <span class="dp-c-green">⎇ main</span>  <span class="dp-c-teal">[OPEN]</span>`,
+      `  <span class="dp-c-blue">◆</span> <strong>api-server</strong>  <span class="dp-c-muted">~/code/api</span>  <span class="dp-c-green">⎇ feat/auth</span>`,
+      `  <span class="dp-c-blue">◆</span> <strong>design-system</strong>  <span class="dp-c-muted">~/Projects/ui</span>  <span class="dp-c-green">⎇ main</span>`
+    );
+  } else if (lower === "history") {
+    tab.lines.push(
+      `<span class="dp-c-blue">Fuzzy Shell History (⌃⌘R)</span> · zsh + fish + bash:`,
+      `  <span class="dp-c-fg">cargo test --workspace</span>  <span class="dp-c-muted">×14</span>`,
+      `  <span class="dp-c-fg">agy --resume 22e25ada</span>  <span class="dp-c-muted">×6</span>`,
+      `  <span class="dp-c-fg">fastfetch</span>  <span class="dp-c-muted">×9</span>`
+    );
+  } else if (lower === "layouts") {
+    tab.lines.push(
+      `<span class="dp-c-blue">Workspace Layouts (⌘⇧L)</span>:`,
+      `  <span class="dp-c-green">●</span> <strong>Dev + Coding Agent</strong>  <span class="dp-c-muted">1 tab · 2 panes (60/40)</span>`,
+      `  <span class="dp-c-green">●</span> <strong>3-Pane Fullstack</strong>  <span class="dp-c-muted">1 tab · 3 panes</span>`
+    );
+  } else if (lower === "zen") {
+    setLayoutPreset(state.layoutPreset === "zen" ? "balanced" : "zen");
+    return;
   } else if (lower === "ls") {
     tab.lines.push(
       `<span class="dp-c-blue">Cargo.toml</span>  <span class="dp-c-blue">README.md</span>  <span class="dp-c-teal">bundle/</span>  <span class="dp-c-teal">crates/</span>  <span class="dp-c-teal">scripts/</span>`
@@ -739,4 +814,42 @@ window.addEventListener("resize", () => {
 
   window.addEventListener("resize", resize, { passive: true });
   resize();
+})();
+
+
+// =========================================================================
+// Live Theme, Layout Preset, Startup Script & Customization Tabs Wiring
+// =========================================================================
+(function initCustomizationShowcase() {
+  document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setThemeById(btn.dataset.setTheme);
+    });
+  });
+
+  document.querySelectorAll("[data-set-layout]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      setLayoutPreset(btn.dataset.setLayout);
+    });
+  });
+
+  document.getElementById("dp-run-fastfetch")?.addEventListener("click", () => {
+    runFastfetchDemo();
+  });
+
+  const custTabs = document.querySelectorAll("[data-cust-panel]");
+  const custPanels = document.querySelectorAll("[data-cust-content]");
+  custTabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.custPanel;
+      custTabs.forEach((t) => {
+        const active = t === tab;
+        t.classList.toggle("active", active);
+        t.setAttribute("aria-selected", String(active));
+      });
+      custPanels.forEach((p) => {
+        p.classList.toggle("active", p.dataset.custContent === target);
+      });
+    });
+  });
 })();
