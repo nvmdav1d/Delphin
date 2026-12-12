@@ -42,7 +42,10 @@ impl QuickTerminalView {
         self.finish_resize(window);
         if let Some(view) = self.view.take() {
             let term = view.read(cx).terminal.clone();
-            let imgs = term.update(cx, |t, _| t.take_all_images());
+            let imgs = term.update(cx, |t, _| {
+                t.shutdown();
+                t.take_all_images()
+            });
             for img in imgs {
                 let _ = window.drop_image(img);
             }

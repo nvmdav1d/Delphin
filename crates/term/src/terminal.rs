@@ -1005,6 +1005,29 @@ impl Terminal {
             cell_height,
         }));
     }
+
+    /// Immediately shut down the PTY event loop and signal the child process group to exit.
+    pub fn shutdown(&mut self) {
+        if self.exited {
+            return;
+        }
+        self.exited = true;
+        #[cfg(unix)]
+        unsafe {
+            if self.raw_fd >= 0 {
+                let fg_pgid = libc::tcgetpgrp(self.raw_fd);
+                if fg_pgid > 0 {
+                    libc::kill(-fg_pgid, libc::SIGHUP);
+                }
+            }
+            if self.child_pid > 0 {
+                let pid = self.child_pid as libc::pid_t;
+                libc::kill(-pid, libc::SIGHUP);
+                libc::kill(pid, libc::SIGHUP);
+            }
+        }
+        let _ = self.sender.send(Msg::Shutdown);
+    }
 }
 
 impl Drop for Terminal {
