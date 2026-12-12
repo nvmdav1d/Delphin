@@ -45,7 +45,8 @@ I built a fast native Mac terminal with live 5-hour quota tracking, context-wind
 >
 > **Install (Apple Silicon, macOS 13+):**
 > ```sh
-> brew install --cask nvmdav1d/tap/delphin
+> brew tap nvmdav1d/delphin https://github.com/nvmdav1d/Delphin
+> brew install --cask nvmdav1d/delphin/delphin
 > # Note: beta is ad-hoc signed; if Gatekeeper blocks first launch:
 > xattr -cr /Applications/Delphin.app
 > ```
@@ -89,7 +90,8 @@ Open source ↓
 Zero Electron, zero WebView.
 
 Install on Apple Silicon (macOS 13+):
-brew install --cask nvmdav1d/tap/delphin
+brew tap nvmdav1d/delphin https://github.com/nvmdav1d/Delphin
+brew install --cask nvmdav1d/delphin/delphin
 
 Repo + DMG + benchmarks: https://github.com/nvmdav1d/Delphin
 ```

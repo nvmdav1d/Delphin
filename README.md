@@ -13,7 +13,8 @@
 **Homebrew (recommended):**
 
 ```sh
-brew install --cask nvmdav1d/tap/delphin
+brew tap nvmdav1d/delphin https://github.com/nvmdav1d/Delphin
+brew install --cask nvmdav1d/delphin/delphin
 ```
 
 **Direct Download:**
