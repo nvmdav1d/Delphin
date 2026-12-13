@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use delphin_config::{default_config_path, update_config_file};
-use delphin_term::{SpawnOptions, Terminal, TerminalStyle, TerminalView};
+use delphin_term::{SpawnOptions, Terminal, TerminalNotification, TerminalStyle, TerminalView};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Focusable, MouseButton, MouseMoveEvent,
     MouseUpEvent, Pixels, Render, Subscription, Window, WindowBackgroundAppearance, WindowBounds,
@@ -29,6 +29,7 @@ pub struct QuickTerminalView {
     drag_start_h: Pixels,
     state: Rc<RefCell<QuickState>>,
     _close_sub: Subscription,
+    _exit_sub: Subscription,
 }
 
 impl Focusable for QuickTerminalView {
@@ -408,6 +409,7 @@ impl QuickTerminalController {
             });
             state.borrow_mut().terminal = Some(term.clone());
             let base_style = style.clone();
+            let exit_term = term.clone();
             let term_view = cx.new(|cx| TerminalView::new(term, style, cx));
             let focus_handle = cx.focus_handle();
             focus_handle.focus(window, cx);
@@ -419,19 +421,31 @@ impl QuickTerminalController {
                 st.terminal = None;
                 st.opening = false;
             });
-            cx.new(|_| QuickTerminalView {
-                view: Some(term_view),
-                spawn_error: None,
-                base_style,
-                default_font_size,
-                focus_handle,
-                height_ratio: clamped_ratio,
-                display_height: display_h,
-                resizing: false,
-                drag_start_y: px(0.0),
-                drag_start_h: px(0.0),
-                state: state.clone(),
-                _close_sub: close_sub,
+            cx.new(|cx| {
+                let exit_sub = cx.subscribe_in(
+                    &exit_term,
+                    window,
+                    |this: &mut QuickTerminalView, _, event, window, cx| {
+                        if matches!(event, TerminalNotification::Exited(_)) {
+                            this.hide_window(window, cx);
+                        }
+                    },
+                );
+                QuickTerminalView {
+                    view: Some(term_view),
+                    spawn_error: None,
+                    base_style,
+                    default_font_size,
+                    focus_handle,
+                    height_ratio: clamped_ratio,
+                    display_height: display_h,
+                    resizing: false,
+                    drag_start_y: px(0.0),
+                    drag_start_h: px(0.0),
+                    state: state.clone(),
+                    _close_sub: close_sub,
+                    _exit_sub: exit_sub,
+                }
             })
         });
         cx.spawn(async move |_| match open_task.await {

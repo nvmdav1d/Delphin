@@ -68,6 +68,8 @@ pub struct Terminal {
     default_title: String,
     pub cwd: Option<String>,
     pub exited: bool,
+    /// Set for panes that run a single command instead of an interactive shell.
+    pub runs_command: bool,
     pub last_output_at: Instant,
     last_wakeup_notify: Instant,
     wakeup_pending: bool,
@@ -140,6 +142,7 @@ impl Terminal {
                 .working_directory
                 .map(|p| p.to_string_lossy().into_owned()),
             exited: false,
+            runs_command: false,
             last_output_at: Instant::now(),
             last_wakeup_notify: Instant::now() - Duration::from_secs(1),
             wakeup_pending: false,

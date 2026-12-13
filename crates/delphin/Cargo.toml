@@ -23,3 +23,6 @@ name = "Delphin"
 identifier = "dev.delphin.app"
 osx_minimum_system_version = "13.0"
 osx_info_plist_exts = ["bundle/Info.plist"]
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

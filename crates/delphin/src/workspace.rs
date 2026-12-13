@@ -25,11 +25,11 @@ use delphin_term::{
     load_image_from_path, next_frame_wait_at, parse_hex_color,
 };
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, ContentMask, Context, Corners, Element, ElementId,
-    Entity, FocusHandle, FocusOutEvent, Focusable, GlobalElementId, Hsla, InspectorElementId,
-    KeyDownEvent, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    RenderImage, Style, Window, WindowBackgroundAppearance, div, ease_out_quint, fill, point,
-    prelude::*, px, size,
+    Animation, AnimationExt, AnyElement, AnyWindowHandle, Bounds, ContentMask, Context, Corners,
+    Element, ElementId, Entity, FocusHandle, FocusOutEvent, Focusable, GlobalElementId, Hsla,
+    InspectorElementId, KeyDownEvent, LayoutId, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, RenderImage, Style, Window, WindowBackgroundAppearance, div, ease_out_quint,
+    fill, point, prelude::*, px, size,
 };
 
 use crate::actions::*;
@@ -292,6 +292,7 @@ pub struct Workspace {
     pub(crate) zen_saved_window: Option<(bool, bool, bool, bool)>,
     pane_processes: HashMap<String, String>,
     subscribed_panes: HashSet<String>,
+    window_handle: AnyWindowHandle,
     closed_tabs: Vec<(Option<PathBuf>, Option<String>)>,
     paste_history: Vec<String>,
     search: Option<SearchState>,
@@ -455,6 +456,7 @@ impl Workspace {
             zen_saved_window: None,
             pane_processes: HashMap::new(),
             subscribed_panes: HashSet::new(),
+            window_handle: window.window_handle(),
             closed_tabs: Vec::new(),
             paste_history: Vec::new(),
             search: None,
@@ -610,8 +612,9 @@ impl Workspace {
         let term = view.read(cx).terminal.clone();
         let pane_id = term.read(cx).pane_id.clone();
         if self.subscribed_panes.insert(pane_id.clone()) {
-            cx.subscribe(&term, move |ws, _term, event: &TerminalNotification, cx| {
+            cx.subscribe(&term, move |ws, term, event: &TerminalNotification, cx| {
                 ws.handle_terminal_event(&pane_id, event, cx);
+                ws.close_pane_on_exit(&pane_id, &term, event, cx);
             })
             .detach();
         }
@@ -627,18 +630,21 @@ impl Workspace {
         let pane_id = opts.pane_id.clone();
         let meta = self.option_as_meta();
         let inline_enabled = self.config.window.inline_images;
+        let runs_command = opts.shell_args.iter().any(|a| a == "-c");
         let terminal = cx.new(|cx| {
             let mut t = Terminal::spawn(opts, cx).expect("failed to spawn PTY");
             t.option_as_meta = meta;
             t.inline_images_enabled = inline_enabled;
+            t.runs_command = runs_command;
             t
         });
 
         self.subscribed_panes.insert(pane_id.clone());
         cx.subscribe(
             &terminal,
-            move |ws, _term, event: &TerminalNotification, cx| {
+            move |ws, term, event: &TerminalNotification, cx| {
                 ws.handle_terminal_event(&pane_id, event, cx);
+                ws.close_pane_on_exit(&pane_id, &term, event, cx);
             },
         )
         .detach();
@@ -1977,6 +1983,89 @@ impl Workspace {
             window.focus(&focus, cx);
         }
         cx.notify();
+    }
+
+    /// Close a pane once its process ends. A failed one-off command keeps its pane so
+    /// the error stays readable.
+    fn close_pane_on_exit(
+        &mut self,
+        pane_id: &str,
+        term: &Entity<Terminal>,
+        event: &TerminalNotification,
+        cx: &mut Context<Self>,
+    ) {
+        let TerminalNotification::Exited(code) = event else {
+            return;
+        };
+        if term.read(cx).runs_command && *code != Some(0) {
+            return;
+        }
+        let pane_id = pane_id.to_string();
+        let window_handle = self.window_handle;
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                this.update(cx, |ws, cx| ws.remove_exited_pane(&pane_id, window, cx))
+            });
+        });
+    }
+
+    fn remove_exited_pane(&mut self, pane_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tabs.iter().enumerate().find_map(|(idx, tab)| {
+            let leaves = tab.root.leaves();
+            let count = leaves.len();
+            leaves
+                .into_iter()
+                .find(|leaf| leaf.read(cx).terminal.read(cx).pane_id == pane_id)
+                .map(|leaf| (idx, leaf, count))
+        });
+        // The tab may have moved to another window, or the pane is already gone.
+        let Some((idx, target, pane_count)) = found else {
+            return;
+        };
+
+        // These overlays and drags refer to tabs by position or to the active pane.
+        if matches!(self.overlay, Some(OverlayMode::ConfirmClose { .. }))
+            || (idx == self.active_tab
+                && matches!(
+                    self.overlay,
+                    Some(OverlayMode::RenameTab { .. } | OverlayMode::InstantReplay { .. })
+                ))
+        {
+            self.overlay = None;
+        }
+        self.tab_drag = None;
+        self.split_drag = None;
+
+        if pane_count == 1 {
+            self.perform_close_tab_at(idx, window, cx);
+        } else {
+            let term = target.read(cx).terminal.clone();
+            for img in term.update(cx, |t, _| t.take_all_images()) {
+                let _ = window.drop_image(img);
+            }
+            self.pane_processes.remove(pane_id);
+            self.subscribed_panes.remove(pane_id);
+
+            let mut tab = self.tabs.remove(idx);
+            let Some(root) = tab.root.remove_target(&target) else {
+                return;
+            };
+            if tab.active_pane == target
+                && let Some(next) = root.leaves().into_iter().next()
+            {
+                tab.active_pane = next;
+                tab.zoomed = false;
+            }
+            tab.root = root;
+            self.tabs.insert(idx, tab);
+            self.focus_active_pane(window, cx);
+            cx.notify();
+        }
+        // An open overlay keeps the keyboard.
+        if self.overlay.is_some() && !self.tabs.is_empty() {
+            window.focus(&self.focus_handle, cx);
+        }
     }
 
     fn reopen_closed_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7911,3 +8000,7 @@ mod tests {
         assert_eq!(shell_quote(r"\'\"), r"''\\''\'''\\''");
     }
 }
+
+#[cfg(test)]
+#[path = "tests/exit.rs"]
+mod exit_tests;

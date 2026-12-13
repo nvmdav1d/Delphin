@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- Typing `exit` closes the pane, along with its tab or window when nothing else is in it,
+  and hides the quick terminal. A pane running a single command stays open if the command
+  fails.
 - New agents, tabs, splits and windows open in the current pane's directory, including
   with shells that do not report it (zsh and bash outside Apple Terminal).
 - Resuming an agent session in a split uses the session's directory.

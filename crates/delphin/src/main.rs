@@ -10,6 +10,9 @@ mod quick_terminal;
 mod settings_extra;
 mod settings_ui;
 mod shell_history;
+#[cfg(test)]
+#[path = "tests/support.rs"]
+mod test_support;
 mod widgets;
 mod workspace;
 mod workspace_features;
