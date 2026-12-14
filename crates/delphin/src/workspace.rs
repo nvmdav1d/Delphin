@@ -266,6 +266,15 @@ impl Element for BackgroundImageElement {
     }
 }
 
+/// Appends Claude Code's permission bypass flag when the user has opted in.
+fn with_permission_flag(agent: AgentKind, cmd: String, skip_permissions: bool) -> String {
+    if skip_permissions && agent == AgentKind::Claude {
+        format!("{cmd} --dangerously-skip-permissions")
+    } else {
+        cmd
+    }
+}
+
 pub struct Workspace {
     pub(crate) config: Config,
     config_error: Option<String>,
@@ -2632,6 +2641,7 @@ impl Workspace {
             (AgentKind::Gemini, _) => "gemini --resume".to_string(),
             (AgentKind::Codex, _) => "codex".to_string(),
         };
+        let cmd = with_permission_flag(agent, cmd, self.config.agents.claude_skip_permissions);
         let cwd_path = cwd.filter(|s| !s.is_empty()).map(PathBuf::from);
         if split {
             self.split_active(SplitAxis::Vertical, cwd_path, Some(cmd), window, cx);
@@ -2836,7 +2846,12 @@ impl Workspace {
                     AgentKind::Opencode => "opencode",
                     AgentKind::Gemini => "gemini",
                 };
-                self.launch_command_with_target(bin.to_string(), target, window, cx);
+                let bin = with_permission_flag(
+                    kind,
+                    bin.to_string(),
+                    self.config.agents.claude_skip_permissions,
+                );
+                self.launch_command_with_target(bin, target, window, cx);
                 self.register_active_pane_agent(kind, cx);
             }
             PaletteCommand::LaunchAgentContinue(kind) => {
@@ -2847,7 +2862,12 @@ impl Workspace {
                     AgentKind::Opencode => "opencode --continue",
                     AgentKind::Gemini => "gemini --resume",
                 };
-                self.launch_command_with_target(cmd.to_string(), target, window, cx);
+                let cmd = with_permission_flag(
+                    kind,
+                    cmd.to_string(),
+                    self.config.agents.claude_skip_permissions,
+                );
+                self.launch_command_with_target(cmd, target, window, cx);
                 self.register_active_pane_agent(kind, cx);
             }
         }
@@ -7909,5 +7929,21 @@ mod tests {
             r"'a'\\''\''; some-command; #'"
         );
         assert_eq!(shell_quote(r"\'\"), r"''\\''\'''\\''");
+    }
+}
+
+#[cfg(test)]
+mod permission_flag_tests {
+    use super::*;
+
+    #[test]
+    fn flag_is_added_only_for_opted_in_claude() {
+        let run = |agent, skip| with_permission_flag(agent, "x".to_string(), skip);
+        assert_eq!(
+            run(AgentKind::Claude, true),
+            "x --dangerously-skip-permissions"
+        );
+        assert_eq!(run(AgentKind::Claude, false), "x");
+        assert_eq!(run(AgentKind::Codex, true), "x");
     }
 }

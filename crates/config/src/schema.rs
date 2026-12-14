@@ -384,6 +384,8 @@ pub struct AgentsConfig {
     pub notify_only_when_unfocused: bool,
     pub long_command_seconds: u64,
     pub hooks_consent: HooksConsent,
+    /// Launch Claude Code with `--dangerously-skip-permissions`. Insecure; off by default.
+    pub claude_skip_permissions: bool,
 }
 
 impl Default for AgentsConfig {
@@ -393,6 +395,7 @@ impl Default for AgentsConfig {
             notify_only_when_unfocused: true,
             long_command_seconds: 15,
             hooks_consent: HooksConsent::Ask,
+            claude_skip_permissions: false,
         }
     }
 }

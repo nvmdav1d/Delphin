@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in setting `agents.claude_skip_permissions` (Settings → Agents, under Claude Code)
+  starts Claude Code with `--dangerously-skip-permissions`. Off by default.
+
 ### Fixed
 
 - New agents, tabs, splits and windows open in the current pane's directory, including

@@ -12,6 +12,7 @@ use delphin_config::{
     SidebarPosition, THEME_FAMILIES, TabBarStyle, WidgetConfig, WidgetDisplayMode, WidgetKind,
     WidgetLocation, custom_theme_names, default_config_dir, load_theme,
 };
+use delphin_ipc::AgentKind;
 use delphin_term::parse_hex_color;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Hsla, div, ease_out_quint, prelude::*, px,
@@ -1598,6 +1599,7 @@ fn render_shell_input(
 fn render_agents(cfg: &Config, fg: Hsla, accent: Hsla, cx: &mut Context<Workspace>) -> AnyElement {
     let notify_unfocused = cfg.agents.notify_only_when_unfocused;
     let long_cmd = cfg.agents.long_command_seconds;
+    let skip_permissions = cfg.agents.claude_skip_permissions;
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
     let statuses = inspect_agent_statuses(&home);
     let is_light = fg.l < 0.5;
@@ -1657,7 +1659,7 @@ fn render_agents(cfg: &Config, fg: Hsla, accent: Hsla, cx: &mut Context<Workspac
                     })
                     .child("No hooks")
             };
-            div()
+            let row = div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1690,7 +1692,34 @@ fn render_agents(cfg: &Config, fg: Hsla, accent: Hsla, cx: &mut Context<Workspac
                         .gap_1p5()
                         .child(install_badge)
                         .child(hook_badge),
-                )
+                );
+            if st.agent != AgentKind::Claude {
+                return row.into_any_element();
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(row)
+                .child(div().pl_4().child(setting_row(
+                    "Skip Permission Prompts (Insecure)",
+                    "Claude runs any command and edits any file without asking",
+                    fg,
+                    toggle_switch(
+                        "claude-skip-permissions",
+                        skip_permissions,
+                        fg,
+                        accent,
+                        move |ws, _, _, cx| {
+                            ws.update_config_setting(
+                                &["agents", "claude_skip_permissions"],
+                                (!skip_permissions).into(),
+                                cx,
+                            );
+                        },
+                        cx,
+                    ),
+                )))
                 .into_any_element()
         })
         .collect();
